@@ -3,7 +3,7 @@
 
 namespace
 {
-constexpr int readoutHeight = 12; // 11px readout text right under the knob, leaving room for the chips below some knobs
+constexpr int readoutHeight = 13; // 12px readout text right under the knob, leaving room for the chips below some knobs
 constexpr int width = 96;         // one grid column, wide enough for the longest label
 }
 
@@ -61,16 +61,16 @@ void FaceplateKnob::resized()
 
 void FaceplateKnob::paint (juce::Graphics& g)
 {
-    // Label: 12px bold uppercase, tracking 0.06em
+    // Label: 13px bold uppercase, tracking 0.06em
     auto labelArea = juce::Rectangle<int> (0, 0, width, 16);
-    const auto labelFont = Faceplate::tracked (Faceplate::sansBold (12.0f), 0.06f);
+    const auto labelFont = Faceplate::tracked (Faceplate::sansBold (13.0f), 0.06f);
     g.setColour (juce::Colour (onDarkZone ? 0xfff1f3f5 : 0xff15171b));
 
     if (showsWaveIcon)
     {
-        // "∿ DEPTH": a 13px sine glyph, 4px gap, then the label
+        // "∿ DEPTH": a 14px sine glyph, 4px gap, then the label
         const auto text = label.toUpperCase();
-        const auto textWidth = juce::GlyphArrangement::getStringWidth (Faceplate::sansBold (13.0f), text);
+        const auto textWidth = juce::GlyphArrangement::getStringWidth (Faceplate::sansBold (14.0f), text);
         const auto total = 10.5f + 4.0f + textWidth;
         const auto left = ((float) width - total) * 0.5f;
         juce::Path wave;
@@ -82,7 +82,7 @@ void FaceplateKnob::paint (juce::Graphics& g)
             else        wave.lineTo (p);
         }
         g.strokePath (wave, juce::PathStrokeType (1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        g.setFont (Faceplate::tracked (Faceplate::sansBold (13.0f), -0.025f));
+        g.setFont (Faceplate::tracked (Faceplate::sansBold (14.0f), -0.025f));
         g.drawText (text, juce::Rectangle<float> (left + 14.5f, 0.0f, textWidth + 2.0f, 16.0f), juce::Justification::centredLeft, false);
     }
     else
@@ -91,10 +91,10 @@ void FaceplateKnob::paint (juce::Graphics& g)
         g.drawText (label.toUpperCase(), labelArea, juce::Justification::centred, false);
     }
 
-    // Readout: 11px mono; amber while dragging
+    // Readout: 12px mono; amber while dragging
     const auto dragging = slider.isMouseButtonDown();
     g.setColour (dragging ? juce::Colour (0xffd97706) : juce::Colour (onDarkZone ? 0xffa8b0bc : 0xff393e47));
-    g.setFont (dragging ? Faceplate::monoSemiBold (11.0f) : Faceplate::mono (11.0f));
+    g.setFont (dragging ? Faceplate::monoSemiBold (12.0f) : Faceplate::mono (12.0f));
     g.drawText (formatValue (slider.getValue()),
-                juce::Rectangle<int> (0, labelHeight + knobSize, width, 13), juce::Justification::centredTop, false);
+                juce::Rectangle<int> (0, labelHeight + knobSize, width, 14), juce::Justification::centredTop, false);
 }

@@ -35,8 +35,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     addChoice ("meterMode", "Meter Mode", { "input", "off", "gr" }, 1);
 
     addBool ("engineABypassed", "A Bypass", false);
-    addChoice ("engineAEffect", "A Effect", { "hall_reverb", "shimmer_verb", "bbd_chorus", "tape_delay",
-                                              "lofi_crunch", "comb_resonator", "spectral_freeze", "spring_tank" }, 0);
+    addChoice ("engineAEffect", "A Effect", { "reverb", "shimmer", "chorus_reverb", "four_track",
+                                              "reverse", "bitcrush_flanger", "fuzz_tremolo", "microlooper" }, 0);
     addFloat ("engineAParam1", "A Param 1", 0.0f, 1.0f, 0.78f);
     addFloat ("engineAParam2", "A Param 2", 0.0f, 1.0f, 0.36f);
     addFloat ("engineAMix", "A Mix", 0.0f, 1.0f, 0.62f);
@@ -44,8 +44,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     addChoice ("engineADynTarget", "A Dynamic Target", { "clock", "decay", "tone", "mix" }, 0);
 
     addBool ("engineBBypassed", "B Bypass", false);
-    addChoice ("engineBEffect", "B Effect", { "dual_delay", "granular_cloud", "phaser_matrix", "flanger_jet",
-                                              "clock_crush", "freq_shifter", "formant_filter", "reverse_echo" }, 0);
+    addChoice ("engineBEffect", "B Effect", { "delay", "reverb", "distortion", "ducked_reverb",
+                                              "glitch", "vintage_pitch", "pitch_delay", "riser" }, 0);
     addFloat ("engineBParam1", "B Param 1", 0.0f, 1.0f, 0.42f);
     addFloat ("engineBParam2", "B Param 2", 0.0f, 1.0f, 0.48f);
     addFloat ("engineBMix", "B Mix", 0.0f, 1.0f, 0.45f);
@@ -68,7 +68,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout()
     addFloat ("dynamicsMakeup", "Gain", 0.0f, 20.0f, 4.0f);
     addChoice ("sidechainSource", "Sidechain", { "internal", "drum_groove" }, 0);
     addFloat ("sidechainSens", "Ext SC", 0.0f, 1.0f, 0.70f);
-    addFloat ("bpm", "BPM", 40.0f, 220.0f, 110.0f);
+    addFloat ("bpm", "BPM", 20.0f, 300.0f, 110.0f);
 
     // Not on the faceplate; DAW automation only.
     addFloat ("drive", "Drive", 0.0f, 1.0f, 0.26f);
@@ -142,7 +142,7 @@ void OutmodednessProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
         if (auto* playHead = getPlayHead())
             if (const auto position = playHead->getPosition())
                 if (const auto hostBpm = position->getBpm())
-                    bpm = juce::jlimit (40.0f, 220.0f, (float) *hostBpm);
+                    bpm = juce::jlimit (20.0f, 300.0f, (float) *hostBpm);
 
     routing = choice ("routing");
     dynamicsPre = choice ("dynamicsPlacement") == 0;
@@ -153,7 +153,7 @@ void OutmodednessProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     engineAParams = { flag ("engineABypassed"), choice ("engineAEffect"),
                       param ("engineAParam1"), param ("engineAParam2"), param ("engineAMix"),
                       param ("engineABaseClock"), param ("engineAPortamento"),
-                      param ("engineADynAmount"), choice ("engineADynTarget"), flag ("engineAFreezeLatch"), bpm };
+                      param ("engineADynAmount"), choice ("engineADynTarget") };
     tempoInUse.store (bpm);
 
     engineBParams = { flag ("engineBBypassed"), choice ("engineBEffect"),

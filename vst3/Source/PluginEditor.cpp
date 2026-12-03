@@ -3,12 +3,12 @@
 namespace
 {
 // Effect-specific knob labels
-const char* engineALabels[8][2] = { { "1 · Decay", "2 · Damp" },  { "1 · Decay", "2 · Shim" },  { "1 · Rate", "2 · Depth" },
-                                    { "1 · Time", "2 · Fdbk" },   { "1 · Bits", "2 · Grit" },   { "1 · Res", "2 · Spread" },
-                                    { "1 · Freeze", "2 · Blur" }, { "1 · Tension", "2 · Drip" } };
-const char* engineBLabels[8][2] = { { "1 · Time", "2 · Fdbk" },   { "1 · Grain", "2 · Fdbk" },  { "1 · Center", "2 · Res" },
-                                    { "1 · Manual", "2 · Fdbk" }, { "1 · Decim", "2 · Edge" },  { "1 · Shift", "2 · Fdbk" },
-                                    { "1 · Cutoff", "2 · Res" },  { "1 · Window", "2 · Fdbk" } };
+const char* engineALabels[8][2] = { { "1 · Decay", "2 · Damp" },  { "1 · Decay", "2 · Shim" },  { "1 · Chorus", "2 · Room" },
+                                    { "1 · Drive", "2 · Wow" },  { "1 · Gate", "2 · Fdbk" },   { "1 · Crush", "2 · Flange" },
+                                    { "1 · Fuzz", "2 · Trem" }, { "1 · Thresh", "2 · Length" } };
+const char* engineBLabels[8][2] = { { "1 · Time", "2 · Fdbk" },   { "1 · Blend", "2 · Decay" },  { "1 · Drive", "2 · Texture" },
+                                    { "1 · Duck", "2 · Decay" }, { "1 · Size", "2 · Chance" },  { "1 · Pitch", "2 · Fdbk" },
+                                    { "1 · Shift", "2 · Fdbk" },  { "1 · Rise", "2 · Wash" } };
 
 // Knob readout formats. jsRound rounds halves up, as JavaScript's Math.round does.
 double jsRound (double v) { return std::floor (v + 0.5); }
@@ -59,6 +59,9 @@ OutmodednessEditor::OutmodednessEditor (OutmodednessProcessor& p)
       // Engine B clock speed, under B MIX where the hardware has its half/double switch.
       clockSpeedChip (*state.getParameter ("engineBClockSpeed"), juce::StringArray { Faceplate::text ("½×"), Faceplate::text ("1×"), Faceplate::text ("2×") },
                       { Faceplate::charcoal, juce::Colours::transparentBlack, Faceplate::mint }),
+      // Tempo source, above the TAP footswitch where the other footswitches have their pushbuttons.
+      dawSyncChip (*state.getParameter ("midiClockSync"), juce::StringArray { "TAP", "DAW SYNC" },
+                   { juce::Colour (0xff0b0c0e), juce::Colour (0xff3c424d), juce::Colour (0xffcbd2dc) }),
       dynamicsModeSwitch (*state.getParameter ("dynamicsMode"), "COMP / EXP"),
       sidechainSwitch (*state.getParameter ("sidechainSource"), "INT / EXT"),
       ledColumn (p.parameters)
@@ -68,17 +71,17 @@ OutmodednessEditor::OutmodednessEditor (OutmodednessProcessor& p)
     setMouseClickGrabsKeyboardFocus (false);
 
     // Knobs: position, size, readout format and double-click reset value.
-    addKnob ("inputGain", 79, 210, 56, false, [] (double v) { return fixed (20.0 * std::log10 (v), 1) + "dB"; }, 1.0, "INPUT");
+    addKnob ("inputGain", 79, 203, 56, false, [] (double v) { return fixed (20.0 * std::log10 (v), 1) + "dB"; }, 1.0, "INPUT");
     addKnob ("engineAMix", 171, 203, 52, true, percentOf (0, 1), 0.62, "A MIX");
-    engineAParam1 = &addKnob ("engineAParam1", 266, 211, 54, true, percentOf (0, 1), 0.78, {});
-    engineAParam2 = &addKnob ("engineAParam2", 362, 211, 54, true, percentOf (0, 1), 0.36, {});
+    engineAParam1 = &addKnob ("engineAParam1", 266, 203, 54, true, percentOf (0, 1), 0.78, {});
+    engineAParam2 = &addKnob ("engineAParam2", 362, 203, 54, true, percentOf (0, 1), 0.36, {});
     addKnob ("engineADynAmount", 459, 203, 52, true, signedPercent, 0.0, "3/DYNAMIC");
-    addKnob ("engineBMix", 554, 211, 54, false, percentOf (0, 1), 0.45, "B MIX");
-    addKnob ("sidechainSens", 74, 315, 54, false, percentOf (0, 1), 0.7, "EXT SC");
-    addKnob ("engineBModDepth", 170, 315, 54, false, percentOf (0, 1), 0.36, "DEPTH").setShowsWaveIcon (true);
+    addKnob ("engineBMix", 554, 203, 54, false, percentOf (0, 1), 0.45, "B MIX");
+    addKnob ("sidechainSens", 74, 308, 54, false, percentOf (0, 1), 0.7, "EXT SC");
+    addKnob ("engineBModDepth", 170, 308, 54, false, percentOf (0, 1), 0.36, "DEPTH").setShowsWaveIcon (true);
     addKnob ("engineBModRate", 267, 308, 52, false, [] (double v) { return fixed (0.08 + v * v * 11.0, 1) + "Hz"; }, 0.3, "MOD RATE");
-    engineBParam1 = &addKnob ("engineBParam1", 362, 315, 54, false, percentOf (0, 1), 0.42, {});
-    engineBParam2 = &addKnob ("engineBParam2", 458, 315, 54, false, percentOf (0, 1), 0.48, {});
+    engineBParam1 = &addKnob ("engineBParam1", 362, 308, 54, false, percentOf (0, 1), 0.42, {});
+    engineBParam2 = &addKnob ("engineBParam2", 458, 308, 54, false, percentOf (0, 1), 0.48, {});
     addKnob ("engineBDynAmount", 555, 308, 52, false, signedPercent, 0.0, "3/DYNAMIC");
     addKnob ("dynamicsThreshold", 74, 418, 54, false, [] (double v) { return juce::String ((int) std::round (v)) + "dB"; }, -18.0, "THRESHOLD");
     addKnob ("dynamicsAttack", 170, 418, 54, false, [] (double v) { return juce::String ((int) jsRound (v * 1000.0)) + "ms"; }, 0.012, "ATTACK");
@@ -89,7 +92,7 @@ OutmodednessEditor::OutmodednessEditor (OutmodednessProcessor& p)
 
     for (auto* c : std::initializer_list<juce::Component*> { &routingChip, &engineADynTargetChip, &stereoModeChip, &engineBDynTargetChip,
                                                             &dynamicsModeSwitch, &sidechainSwitch, &stepEngineA, &stepEngineB, &stepWave,
-                                                            &clockSpeedChip, &modulationLedLeft, &modulationLedRight, &engineAStomp, &engineBStomp, &dynamicsStomp,
+                                                            &clockSpeedChip, &dawSyncChip, &modulationLedLeft, &modulationLedRight, &engineAStomp, &engineBStomp, &dynamicsStomp,
                                                             &tapStomp, &ledColumn })
         addAndMakeVisible (c);
 
@@ -107,6 +110,7 @@ OutmodednessEditor::OutmodednessEditor (OutmodednessProcessor& p)
 
     // engineBClockSpeed choices: 0 = 0.5x, 1 = 1x, 2 = 2x
     clockSpeedChip.setTooltip (Faceplate::text ("Engine B Clock Speed: ½× / 1× / 2×"));
+    dawSyncChip.setTooltip ("Tempo: tapped, or follow the DAW (tapping is ignored while synced)");
 
     // Dark while Engine B or its modulation is off; otherwise half-lit at rest, swinging
     // brighter and dimmer with the modulation.
@@ -141,7 +145,7 @@ OutmodednessEditor::OutmodednessEditor (OutmodednessProcessor& p)
     tapStomp.onClick = [this] { tapTempo(); };
 
     // Window scale menu: item IDs are tenths, so ID 10 = 100% and ID 5 = 50%.
-    for (int tenths = 10; tenths >= 5; --tenths)
+    for (int tenths = 15; tenths >= 5; --tenths)
         scaleMenu.addItem (juce::String (tenths * 10) + "%", tenths);
     scaleMenu.setTooltip ("Window size");
     scaleMenu.setWantsKeyboardFocus (false);
@@ -161,7 +165,7 @@ OutmodednessEditor::OutmodednessEditor (OutmodednessProcessor& p)
     updateEffectLabels();
     setSize (pedalWidth + margin * 2, pedalHeight + margin * 2);
 
-    const auto savedScale = juce::jlimit (0.5f, 1.0f, (float) state.state.getProperty (uiScaleProperty, 1.0f));
+    const auto savedScale = juce::jlimit (0.5f, 1.5f, (float) state.state.getProperty (uiScaleProperty, 1.2f));
     scaleMenu.setSelectedId (juce::roundToInt (savedScale * 10.0f), juce::dontSendNotification);
     applyScale (savedScale);
 
@@ -216,9 +220,9 @@ void OutmodednessEditor::updateEffectLabels()
 
 void OutmodednessEditor::tapTempo()
 {
-    // Average the gaps between taps of the last 2.4 s.
+    // Average the gaps between taps of the last 3.2 s, so the slowest beat (20 BPM, a 3 s gap) still counts.
     const auto now = juce::Time::getMillisecondCounterHiRes();
-    tapTimes.erase (std::remove_if (tapTimes.begin(), tapTimes.end(), [now] (double t) { return now - t >= 2400.0; }), tapTimes.end());
+    tapTimes.erase (std::remove_if (tapTimes.begin(), tapTimes.end(), [now] (double t) { return now - t >= 3200.0; }), tapTimes.end());
     tapTimes.push_back (now);
     tapFlashUntil = now + 90.0;
     beatAnchorMs = now;
@@ -227,7 +231,8 @@ void OutmodednessEditor::tapTempo()
     if (tapTimes.size() >= 2)
     {
         const auto averageMs = (tapTimes.back() - tapTimes.front()) / (double) (tapTimes.size() - 1);
-        set ("bpm", (float) jsRound (juce::jlimit (40.0, 220.0, 60000.0 / averageMs)));
+        // Kept to 0.1 BPM: at slow tempos a whole BPM is a big jump (22 to 23 BPM moves a beat by 0.12 s).
+        set ("bpm", (float) (std::round (juce::jlimit (20.0, 300.0, 60000.0 / averageMs) * 10.0) / 10.0));
     }
 }
 
@@ -249,7 +254,7 @@ void OutmodednessEditor::resized()
     placeChip (engineADynTargetChip, 485.0f, 267.8f, 16);
     placeChip (stereoModeChip, 293.0f, 372.8f, 14);
     placeChip (engineBDynTargetChip, 581.0f, 372.8f, 14);
-    placeChip (clockSpeedChip, 581.0f, 278.0f, 14); // below the B MIX readout
+    placeChip (clockSpeedChip, 581.0f, 270.0f, 14); // below the B MIX readout
 
     dynamicsModeSwitch.setBounds (juce::Rectangle<int> (74, 42).withPosition (inControls (352.3f, 497.3f)));
     sidechainSwitch.setBounds (juce::Rectangle<int> (61, 42).withPosition (inControls (454.8f, 497.3f)));
@@ -257,6 +262,8 @@ void OutmodednessEditor::resized()
     stepEngineA.setBounds (juce::Rectangle<int> (26, 26).withPosition (inFootswitchRow (112.0f, 674.0f)));
     stepEngineB.setBounds (juce::Rectangle<int> (26, 26).withPosition (inFootswitchRow (299.0f, 674.0f)));
     stepWave.setBounds (juce::Rectangle<int> (26, 26).withPosition (inFootswitchRow (353.0f, 674.0f)));
+    const auto syncWidth = dawSyncChip.getIdealWidth();
+    dawSyncChip.setBounds (juce::Rectangle<int> (syncWidth, 18).withPosition (inFootswitchRow (766.0f - (float) syncWidth * 0.5f, 678.0f)));
     modulationLedLeft.setBounds (juce::Rectangle<int> (18, 18).withPosition (inFootswitchRow (287.0f, 726.0f)));
     modulationLedRight.setBounds (juce::Rectangle<int> (18, 18).withPosition (inFootswitchRow (373.0f, 726.0f)));
 
@@ -364,7 +371,7 @@ void OutmodednessEditor::paintStaticFaceplate (juce::Graphics& g, bool headroom1
 
     // Top silkscreen: left group gap 24px, right group gap 40px, then a 15% white rule
     {
-        const auto font = Faceplate::tracked (Faceplate::monoSemiBold (10.0f), 0.1f);
+        const auto font = Faceplate::tracked (Faceplate::monoSemiBold (11.0f), 0.1f);
         g.setFont (font);
         g.setColour (juce::Colours::white.withAlpha (0.9f));
         auto x = 26.0f;
@@ -388,20 +395,21 @@ void OutmodednessEditor::paintStaticFaceplate (juce::Graphics& g, bool headroom1
 
     // Vertical wordmarks, tops aligned: MANI (mint letters) and OUTMODEDNESS (mint-to-lilac box)
     {
-        g.setFont (Faceplate::monoBold (11.0f));
+        g.setFont (Faceplate::monoBold (15.0f));
         g.setColour (Faceplate::mint);
         const auto letters = [&g] (const juce::String& text, float centreX, float top, float step)
         {
             for (int i = 0; i < text.length(); ++i)
-                g.drawText (text.substring (i, i + 1), juce::Rectangle<float> (centreX - 8.0f, top + (float) i * step, 16.0f, step),
+                g.drawText (text.substring (i, i + 1), juce::Rectangle<float> (centreX - 10.0f, top + (float) i * step, 20.0f, step),
                             juce::Justification::centred, false);
         };
-        letters ("MANI", 31.5f, 114.5f - (float) controlsLift, 16.5f);
+        letters ("MANI", 31.5f, 114.5f - (float) controlsLift, 20.0f);
 
         const juce::Rectangle<float> box (839.0f, 114.5f - (float) controlsLift, 27.0f, 209.8f);
         g.setGradientFill (juce::ColourGradient::vertical (Faceplate::mint, box.getY(), Faceplate::lilac, box.getBottom()));
         g.fillRoundedRectangle (box, 2.0f);
         g.setColour (Faceplate::charcoal);
+        g.setFont (Faceplate::monoBold (12.0f)); // twelve letters must fit the box, so smaller than MANI
         letters ("OUTMODEDNESS", box.getCentreX(), box.getY() + 8.0f, (box.getHeight() - 16.0f) / 12.0f);
     }
 

@@ -50,14 +50,14 @@ private:
     FaceplateKnob* engineBParam1 = nullptr;
     FaceplateKnob* engineBParam2 = nullptr;
 
-    ChoiceChip routingChip, engineADynTargetChip, stereoModeChip, engineBDynTargetChip, clockSpeedChip;
+    ChoiceChip routingChip, engineADynTargetChip, stereoModeChip, engineBDynTargetChip, clockSpeedChip, dawSyncChip;
     SlideSwitch dynamicsModeSwitch, sidechainSwitch;
     RoundPushButton stepEngineA, stepEngineB, stepWave;
     ModulationLed modulationLedLeft, modulationLedRight;
     FootSwitch engineAStomp { FootSwitch::Ring::black }, engineBStomp { FootSwitch::Ring::mint },
                dynamicsStomp { FootSwitch::Ring::lilac }, tapStomp { FootSwitch::Ring::dual };
     LedColumn ledColumn;
-    juce::ComboBox scaleMenu; // 100% … 50%; stays full size whatever the scale
+    juce::ComboBox scaleMenu; // 150% … 50%; stays full size whatever the scale
 
     bool limiterLedOn = false, clipLedOn = false; // the yellow and red LEDs by INPUT
     juce::Image staticFaceplate;

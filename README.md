@@ -4,7 +4,7 @@
 
 ![OUTMODEDNESS faceplate](renders/outmodedness-faceplate@4x.png)
 
-OUTMODEDNESS is built on one trick from digital hardware: change the clock speed of the whole effect, and time and pitch move together. Play MIDI notes into it and Engine A's reverbs and delays follow the keyboard, so you can play a reverb tail like an instrument. Engine B swings its own clock with an LFO, and a compressor or expander sits at the end.
+OUTMODEDNESS is built on one trick from digital hardware: change the clock speed of the whole effect, and time and pitch move together. Play MIDI notes into it and Engine A's effects follow the keyboard, so you can play a reverb tail like an instrument. Engine B swings its own clock with an LFO, and a compressor or expander sits at the end.
 
 ![Formats](https://img.shields.io/badge/formats-VST3%20%7C%20AU-informational)
 ![Platform](https://img.shields.io/badge/platform-macOS%2011%2B%20(Intel%20%7C%20Apple%20Silicon)-lightgrey)
@@ -29,7 +29,7 @@ Works in any DAW that hosts VST3 or AU plugins, on macOS 11 or newer (Intel and 
 1. Pick an effect for each engine with its step button (above the Engine A and Engine B footswitches), or click its icon in the LED column on the right.
 2. Set **A MIX** and **B MIX**, then shape each effect with knobs **1** and **2**. Their labels change with the effect.
 3. Play notes from a MIDI keyboard into the plugin. **C4** runs Engine A at normal speed. Higher notes speed its clock up and brighten it; lower notes slow it down into a darker, crunchier sound. Pitch bend works too.
-4. Turn a reverb's **DECAY** or a delay's **FDBK** all the way up and it runs away into a self-sustaining drone. Turn it back down to stop it. It can get loud, so keep **OUTPUT** close.
+4. Turn Engine A's Reverb or Shimmer **DECAY**, or Engine B's Delay or Pitch Delay **FDBK**, all the way up and it runs away into a self-sustaining drone. Turn it back down to stop it. It can get loud, so keep **OUTPUT** close.
 
 ## The controls
 
@@ -62,39 +62,39 @@ The faceplate has three colour zones: charcoal for Engine A, mint for Engine B a
 | **Engine A** | Engine A on or off. The ring lights when it's on. |
 | **Engine B** | Engine B on or off. The two small LEDs beside it show the left and right clock modulation. |
 | **Dynamics** | The compressor or expander on or off. |
-| **Tap** | Tap tempo. Its light blinks on the beat, and the tempo sets the delay time of Tape Delay and Dual Delay. |
+| **Tap** | Tap tempo, 20–300 BPM. Its light blinks on the beat. The tempo sets the time of Engine B's Delay and Pitch Delay. The **TAP / DAW SYNC** chip above it switches to following your DAW's tempo, and tapping is ignored while it's on DAW SYNC. |
 
 **Lights:**
 - **LED column:** rows 1–8 are Engine A's effects and rows 9–16 are Engine B's. Click one to select it; click the lit one again to turn that engine off.
 - **INPUT / FX / G.R.:** turns the column into an input meter or a gain-reduction meter. **FX** shows the effects.
 
-The menu in the top-left corner sets the window size, 100% down to 50%. Drive, 18V headroom, dynamics before or after the engines, Engine A's base clock and portamento, a freeze latch and host tempo sync are available as DAW automation.
+The menu in the top-left corner sets the window size, 150% down to 50%. It opens at 120%, and the size you pick is saved with the song. Drive, 18V headroom, dynamics before or after the engines, and Engine A's base clock and portamento are available as DAW automation.
 
 ## Effects
 
 | Engine A | 1 | 2 |
 |---|---|---|
-| **Hall Reverb** | Decay | Damp |
-| **Shimmer Verb** | Decay | Shim (adds an octave and a second octave) |
-| **BBD Chorus** | Rate | Depth |
-| **Tape Delay** | Time | Fdbk |
-| **Lo-Fi Crunch** | Bits | Grit |
-| **Comb Resonator** | Res | Spread |
-| **Spectral Freeze** | Freeze | Blur |
-| **Spring Tank** | Tension | Drip |
+| **Reverb** | Decay | Damp |
+| **Shimmer** | Decay | Shim (adds an octave and a second octave) |
+| **Chorus + Reverb** | Chorus (rate and depth together) | Room |
+| **4 Track** | Drive (cassette tape saturation) | Wow (wow and flutter) |
+| **Reverse** | Gate (a reverse-gate reverb, 120 ms to 1 s) | Fdbk |
+| **Bitcrush + Flanger** | Crush | Flange (subtle to extreme) |
+| **Fuzz + Tremolo** | Fuzz | Trem (off at zero) |
+| **Microlooper** | Thresh (a note louder than this starts a new loop) | Length (80 ms to 1.3 s) |
 
 | Engine B | 1 | 2 |
 |---|---|---|
-| **Dual Delay** | Time | Fdbk |
-| **Granular Cloud** | Grain | Fdbk |
-| **Phaser Matrix** | Center | Res |
-| **Flanger Jet** | Manual | Fdbk |
-| **Clock Crush** | Decim | Edge |
-| **Freq Shifter** | Shift | Fdbk |
-| **Formant Filter** | Cutoff | Res |
-| **Reverse Echo** | Window | Fdbk |
+| **Delay** | Time (a 1/16 up to a half note of the tempo, up to 2.7 s) | Fdbk |
+| **Reverb** | Blend (early reflections to tail) | Decay (0.5 to 10 s) |
+| **Distortion** | Drive | Texture (smooth, then hard clipping, then wavefolding) |
+| **Ducked Reverb** | Duck (the reverb hides while you play and swells in when you stop) | Decay |
+| **Glitch** | Size (20 to 600 ms) | Chance (how often it repeats or reverses what you just played) |
+| **Vintage Pitch** | Pitch (−12 to +12 semitones) | Fdbk (cascading pitches) |
+| **Pitch Delay** | Shift (each repeat moves up or down by up to 300 Hz) | Fdbk |
+| **Riser** | Rise (a filter sweep that builds) | Wash (detune and reverb that build with it) |
 
-Hall Reverb, Shimmer Verb, Spring Tank, Tape Delay and Dual Delay feed back past 100% at the top of their knob. Saturation inside the loop keeps the drone from exploding.
+Engine A's Reverb and Shimmer sustain forever at the top of **DECAY**. Engine B's Delay and Pitch Delay repeats run away above about 91% **FDBK**. Saturation inside the loop keeps the drone from exploding.
 
 Engine A runs on its own internal clock, so its delay times and pitches stay the same at any sample rate, 44.1–192 kHz.
 

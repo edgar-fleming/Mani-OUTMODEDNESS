@@ -28,6 +28,34 @@ void resetBuffer (std::vector<float>& buffer, int size)
     buffer.assign ((size_t) size, 0.0);
 }
 
+// Linear-interpolated read `delay` samples behind the write head of a power-of-two delay line.
+double readInterp (const std::vector<float>& buf, int writeIdx, double delay)
+{
+    const auto size = (int) buf.size();
+    const auto i0 = (writeIdx - (int) delay + size) & (size - 1);
+    const auto i1 = (i0 - 1 + size) & (size - 1);
+    const auto frac = delay - std::floor (delay);
+    return buf[(size_t) i0] * (1.0 - frac) + buf[(size_t) i1] * frac;
+}
+
+// Pitch shifting by delay line, used by Vintage Pitch and the Riser's detune. Two read heads sweep
+// through `window` samples of the recent sound, half a window apart, crossfading in straight lines.
+// The caller moves `phase` by (1 - ratio) / window each sample to shift by that ratio.
+double pitchShiftedRead (const std::vector<float>& buf, int writeIdx, double phase, double window)
+{
+    const auto phaseB = std::fmod (phase + 0.5, 1.0);
+    const auto gainA = 1.0 - std::abs (2.0 * phase - 1.0);
+    const auto gainB = 1.0 - gainA;
+    const auto dA = 2.0 + phase * window, dB = 2.0 + phaseB * window;
+    return readInterp (buf, writeIdx, dA) * gainA + readInterp (buf, writeIdx, dB) * gainB;
+}
+
+// One-pole lowpass coefficient for a cutoff in Hz, at Engine A's 48 kHz step rate.
+double onePoleAt48k (double hz)
+{
+    return 1.0 - std::exp (-twoPi * hz / 48000.0);
+}
+
 constexpr double smoothingSeconds = 0.02;
 } // namespace
 
@@ -102,49 +130,159 @@ void ObsolescenceEngineA::prepare (double newSampleRate)
 
     for (auto& b : fdnBuf)
         resetBuffer (b, fdnBufSize);
+    for (auto& side : diffBuf)
+        for (auto& b : side)
+            resetBuffer (b, diffBufSize);
+    for (auto& side : diffIdx)
+        std::fill (std::begin (side), std::end (side), 0);
     resetBuffer (bufL, bufSize);
     resetBuffer (bufR, bufSize);
-    resetBuffer (freezeL, freezeLen);
-    resetBuffer (freezeR, freezeLen);
-    resetBuffer (combL, combSize);
-    resetBuffer (combR, combSize);
+    resetBuffer (flangeL, flangeSize);
+    for (auto& loop : loopBuf)
+        for (auto& side : loop)
+            resetBuffer (side, loopMax);
+    resetBuffer (flangeR, flangeSize);
+
+    // Reverse taps: one per slot across the gate, each nudged off its grid point so the echoes never
+    // line up into a pitch, with random signs, and louder towards the end of the gate. The left and right
+    // sides get different taps for width. A fixed seed so the reverb sounds the same on every load.
+    juce::Random random (1984);
+    for (int side = 0; side < 2; ++side)
+    {
+        double power = 0.0;
+        for (int k = 0; k < reverseTaps; ++k)
+        {
+            const auto rise = (double) (k + 1) / reverseTaps;
+            reverseTapPos[side][k] = ((double) k + 0.1 + 0.8 * random.nextDouble()) / reverseTaps;
+            reverseTapGain[side][k] = rise * rise * (random.nextBool() ? 1.0 : -1.0);
+            power += rise * rise * rise * rise;
+        }
+        for (auto& gain : reverseTapGain[side])
+            gain /= std::sqrt (power); // the burst comes out about as loud as what went in
+    }
+    reverseTone[0] = reverseTone[1] = 0.0;
 
     std::fill (std::begin (fdnIdx), std::end (fdnIdx), 0);
     std::fill (std::begin (fdnLp), std::end (fdnLp), 0.0);
-    writeIdx = freezeWrite = freezeRead = combIdx = shimPhase = 0;
-    tickAccum = lfoPhase = scEnv = lpStateL = lpStateR = combLpL = combLpR = 0.0;
+    writeIdx = flangeIdx = shimPhase = 0;
+    tickAccum = lfoPhase = scEnv = 0.0;
+    fuzzLowCut[0] = fuzzLowCut[1] = fuzzTone[0] = fuzzTone[1] = tremPhase = 0.0;
+    liveLoop = loopPos = oldLoopPos = captureLen = 0;
+    loopLen[0] = loopLen[1] = 1;
+    captureCount = -1;
+    loopArmed = true;
+    hasLoop = false;
+    loopEnv = swapFade = 0.0;
+    crushHold[0] = crushHold[1] = crushPhase = flangePhase = 0.0;
     prevOutL = prevOutR = currOutL = currOutR = 0.0;
     shimDcInL = shimDcInR = shimDcOutL = shimDcOutR = 0.0;
+    for (auto* state : { tapeEmph, tapeDeEmph, tapeTone1, tapeTone2, tapeBumpHi, tapeBumpLo })
+        state[0] = state[1] = 0.0;
+    wowPhase = wowPhase2 = flutterPhase = 0.0;
     noteRatioCurrent = noteRatioTarget;
 }
 
-void ObsolescenceEngineA::stepDsp (double inL, double inR, double p1, double p2, double effClock,
+// Four Schroeder allpasses in series: they pass every frequency at full level but scatter it in time.
+double ObsolescenceEngineA::diffuse (int side, double x)
+{
+    for (int s = 0; s < 4; ++s)
+    {
+        const auto g = s < 2 ? 0.75 : 0.625;
+        auto& idx = diffIdx[side][s];
+        const auto delayed = (double) diffBuf[side][s][(size_t) idx];
+        const auto w = x + g * delayed;
+        diffBuf[side][s][(size_t) idx] = (float) w;
+        idx = (idx + 1) % diffLen[side][s];
+        x = delayed - g * w;
+    }
+    return x;
+}
+
+// 4 Track record side. Tape saturates its highs first, so the highs are boosted before the
+// saturation and cut back after it (pre- and de-emphasis around 2 kHz). The small offset inside
+// the tanh makes it asymmetric, which adds the even harmonics that sound warm.
+double ObsolescenceEngineA::tapeRecord (int side, double x, double drive)
+{
+    constexpr double emphasis = 1.5; // highs up by 2.5x (+8 dB) before the tape
+    constexpr double bias = 0.15;
+    const auto emphCoeff = onePoleAt48k (2000.0);
+
+    tapeEmph[side] += (x - tapeEmph[side]) * emphCoeff;
+    const auto boosted = x + emphasis * (x - tapeEmph[side]);
+    const auto saturated = (fastTanh (boosted * drive + bias) - fastTanh (bias)) / (1.0 + (drive - 1.0) * 0.35);
+
+    // The de-emphasis corner sits lower (2 kHz / 2.5 = 800 Hz) so it is the exact inverse of the
+    // boost: below the saturation point the tape is flat.
+    tapeDeEmph[side] += (saturated - tapeDeEmph[side]) * onePoleAt48k (2000.0 / (1.0 + emphasis));
+    return tapeDeEmph[side] + (saturated - tapeDeEmph[side]) / (1.0 + emphasis);
+}
+
+// 4 Track playback side: cassette bandwidth (two lowpasses near 11 kHz) and the head bump,
+// a gentle lift around 90 Hz.
+double ObsolescenceEngineA::tapePlayback (int side, double x)
+{
+    const auto bandwidth = onePoleAt48k (11000.0);
+    tapeTone1[side] += (x - tapeTone1[side]) * bandwidth;
+    tapeTone2[side] += (tapeTone1[side] - tapeTone2[side]) * bandwidth;
+
+    tapeBumpHi[side] += (x - tapeBumpHi[side]) * onePoleAt48k (140.0);
+    tapeBumpLo[side] += (x - tapeBumpLo[side]) * onePoleAt48k (60.0);
+    return tapeTone2[side] + (tapeBumpHi[side] - tapeBumpLo[side]) * 0.5;
+}
+
+// One sample of a Microlooper loop, faded in and out over 5 ms at its ends so the seam doesn't click.
+double ObsolescenceEngineA::loopSample (int loop, int pos, int side) const
+{
+    const auto len = loopLen[loop];
+    const auto edge = std::min ({ 1.0, (double) pos / loopFade, (double) (len - pos) / loopFade });
+    return loopBuf[loop][side][(size_t) pos] * edge;
+}
+
+// One step of the four-line reverb tank, shared by Reverb, Shimmer and the room in Chorus + Reverb.
+// lengthScale shortens the lines (smaller space).
+void ObsolescenceEngineA::tankStep (double inL, double inR, double lengthScale, double decay, double damp,
+                                    double& outL, double& outR)
+{
+    double taps[4];
+    for (int c = 0; c < 4; ++c)
+    {
+        fdnLp[c] += (fdnBuf[c][(size_t) fdnIdx[c]] - fdnLp[c]) * (1.0 - damp * 0.85);
+        taps[c] = fdnLp[c];
+    }
+
+    // 4x4 Hadamard mixing matrix
+    const double mixed[4] = { (taps[0] + taps[1] + taps[2] + taps[3]) * 0.5,
+                             (taps[0] - taps[1] + taps[2] - taps[3]) * 0.5,
+                             (taps[0] + taps[1] - taps[2] - taps[3]) * 0.5,
+                             (taps[0] - taps[1] - taps[2] + taps[3]) * 0.5 };
+
+    for (int c = 0; c < 4; ++c)
+    {
+        const auto len = (int) ((double) fdnLen[c] * lengthScale);
+        const auto inp = c % 2 == 0 ? inL : inR;
+        fdnBuf[c][(size_t) fdnIdx[c]] = (float) (fastTanh (mixed[c] * decay + inp * 0.48));
+        fdnIdx[c] = (fdnIdx[c] + 1) % len;
+    }
+
+    outL = (taps[0] + taps[2]) * 0.55;
+    outR = (taps[1] + taps[3]) * 0.55;
+}
+
+void ObsolescenceEngineA::stepDsp (double inL, double inR, double p1, double p2,
                                    const Params& p, double& wetL, double& wetR)
 {
     wetL = wetR = 0.0;
     const auto eff = p.effect;
 
-    if (eff == hallReverb || eff == shimmerVerb || eff == springTank)
+    if (eff == reverb || eff == shimmer)
     {
-        const auto isShimmer = eff == shimmerVerb;
-        const auto isSpring = eff == springTank;
+        const auto isShimmer = eff == shimmer;
+        const auto tankInL = diffuse (0, inL);
+        const auto tankInR = diffuse (1, inR);
         // The top few percent of DECAY passes unity, so the tank sustains forever and blooms into
         // a drone; the tanh in the write below keeps it from growing past full level.
-        const auto decayAmt = isSpring ? 0.55 + p1 * 0.47 : 0.52 + p1 * 0.50;
-        const auto damp = isSpring ? 0.25 + p2 * 0.45 : 0.15 + p2 * 0.72;
-
-        double taps[4];
-        for (int c = 0; c < 4; ++c)
-        {
-            fdnLp[c] += (fdnBuf[c][(size_t) fdnIdx[c]] - fdnLp[c]) * (1.0 - damp * 0.85);
-            taps[c] = fdnLp[c];
-        }
-
-        // 4x4 Hadamard mixing matrix
-        const double mixed[4] = { (taps[0] + taps[1] + taps[2] + taps[3]) * 0.5,
-                                 (taps[0] - taps[1] + taps[2] - taps[3]) * 0.5,
-                                 (taps[0] + taps[1] - taps[2] - taps[3]) * 0.5,
-                                 (taps[0] - taps[1] - taps[2] + taps[3]) * 0.5 };
+        const auto decayAmt = 0.52 + p1 * 0.50;
+        const auto damp = 0.15 + p2 * 0.72;
 
         // Shimmer: octave-up pitch shift (two crossfaded read heads) fed back into the tank
         double shimL = 0.0, shimR = 0.0;
@@ -174,136 +312,209 @@ void ObsolescenceEngineA::stepDsp (double inL, double inR, double p1, double p2,
             shimDcOutR = shimR;
         }
 
-        // Spring: metallic dispersion chirp
-        double springMod = 0.0;
-        if (isSpring)
-        {
-            lfoPhase += 0.0012;
-            if (lfoPhase > 1.0) lfoPhase -= 1.0;
-            springMod = std::sin (lfoPhase * twoPi) * 0.04 * p2;
-        }
-
-        for (int c = 0; c < 4; ++c)
-        {
-            const auto len = isSpring ? (int) ((double) fdnLen[c] * 0.42) : fdnLen[c];
-            const auto inp = c % 2 == 0 ? inL + shimL : inR + shimR;
-            fdnBuf[c][(size_t) fdnIdx[c]] = (float) (fastTanh (mixed[c] * decayAmt + inp * 0.48 + springMod * taps[c]));
-            fdnIdx[c] = (fdnIdx[c] + 1) % len;
-        }
-
-        wetL = (taps[0] + taps[2]) * 0.55;
-        wetR = (taps[1] + taps[3]) * 0.55;
+        tankStep (tankInL + shimL, tankInR + shimR, 1.0, decayAmt, damp, wetL, wetR);
 
         // Feed the shimmer buffer
         bufL[(size_t) writeIdx] = (float) (wetL + inL * 0.35);
         bufR[(size_t) writeIdx] = (float) (wetR + inR * 0.35);
         writeIdx = (writeIdx + 1) & (bufSize - 1);
     }
-    else if (eff == bbdChorus)
+    else if (eff == chorusReverb)
     {
-        lfoPhase += 0.00001 + p1 * 0.00018;
+        // Chorus: knob 1 turns rate and depth up together, from a slow, gentle widening
+        // (0.25 Hz, 1 ms) to a deep warble (3 Hz, 6 ms).
+        lfoPhase += (0.25 + p1 * 2.75) / 48000.0;
         if (lfoPhase >= 1.0) lfoPhase -= 1.0;
         const auto lfoL = std::sin (lfoPhase * twoPi);
         const auto lfoR = std::cos (lfoPhase * twoPi);
         constexpr double baseDelay = 280.0;
-        const auto modDepth = 18.0 + p2 * 220.0;
+        const auto modDepth = 48.0 + p1 * 240.0;
 
         const auto dL = baseDelay + (lfoL * 0.5 + 0.5) * modDepth;
         const auto dR = baseDelay + (lfoR * 0.5 + 0.5) * modDepth;
 
-        const auto iL0 = (writeIdx - (int) dL + bufSize) & (bufSize - 1);
-        const auto iL1 = (iL0 - 1 + bufSize) & (bufSize - 1);
-        const auto fracL = dL - std::floor (dL);
-        const auto iR0 = (writeIdx - (int) dR + bufSize) & (bufSize - 1);
-        const auto iR1 = (iR0 - 1 + bufSize) & (bufSize - 1);
-        const auto fracR = dR - std::floor (dR);
+        const auto chorusL = readInterp (bufL, writeIdx, dL);
+        const auto chorusR = readInterp (bufR, writeIdx, dR);
 
-        wetL = bufL[(size_t) iL0] * (1.0 - fracL) + bufL[(size_t) iL1] * fracL;
-        wetR = bufR[(size_t) iR0] * (1.0 - fracR) + bufR[(size_t) iR1] * fracR;
+        bufL[(size_t) writeIdx] = (float) (fastTanh (inL + chorusR * 0.22));
+        bufR[(size_t) writeIdx] = (float) (fastTanh (inR + chorusL * 0.22));
+        writeIdx = (writeIdx + 1) & (bufSize - 1);
 
-        bufL[(size_t) writeIdx] = (float) (fastTanh (inL + wetR * 0.22));
-        bufR[(size_t) writeIdx] = (float) (fastTanh (inR + wetL * 0.22));
+        // Room reverb after the chorus: the reverb tank at 40% length (13-29 ms lines), with a short,
+        // fixed decay and darker damping. Knob 2 sets how much of it you hear.
+        double roomL, roomR;
+        tankStep (diffuse (0, chorusL), diffuse (1, chorusR), 0.4, 0.62, 0.45, roomL, roomR);
+        wetL = chorusL + roomL * p2 * 1.4;
+        wetR = chorusR + roomR * p2 * 1.4;
+    }
+    else if (eff == fourTrack)
+    {
+        // A cassette 4-track channel: record through saturating tape, play back through a wobbling
+        // transport. Knob 1 drives the tape, from warm (1x) to crushed (8x, about +18 dB).
+        const auto drive = 1.0 + p1 * 7.0;
+        bufL[(size_t) writeIdx] = (float) tapeRecord (0, inL, drive);
+        bufR[(size_t) writeIdx] = (float) tapeRecord (1, inR, drive);
+
+        // Knob 2 sets wow and flutter: two slow, unrelated wows (0.55 and 0.23 Hz) so the drift never
+        // repeats exactly, plus a 6.5 Hz flutter. At full, the pitch swings by roughly half a semitone.
+        wowPhase = std::fmod (wowPhase + 0.55 / 48000.0, 1.0);
+        wowPhase2 = std::fmod (wowPhase2 + 0.23 / 48000.0, 1.0);
+        flutterPhase = std::fmod (flutterPhase + 6.5 / 48000.0, 1.0);
+        // The wobble only ever lengthens the delay, from 1 sample: Engine A keeps some dry signal even at
+        // full mix, and a fixed delay against it would comb-filter the tone. With Wow at zero the tape
+        // lines up with the dry signal.
+        const auto wow = (1.0 + 0.7 * std::sin (wowPhase * twoPi) + 0.3 * std::sin (wowPhase2 * twoPi)) * std::pow (p2, 1.5) * 120.0;
+        const auto flutter = (1.0 + std::sin (flutterPhase * twoPi)) * p2 * 6.0;
+        const auto delay = 1.0 + wow + flutter;
+
+        wetL = tapePlayback (0, readInterp (bufL, writeIdx, delay));
+        wetR = tapePlayback (1, readInterp (bufR, writeIdx, delay));
         writeIdx = (writeIdx + 1) & (bufSize - 1);
     }
-    else if (eff == tapeDelay)
+    else if (eff == reverse)
     {
-        // Synced to the tempo as the Engine B Dual Delay is: TIME spans 1/4 to 1 1/2 beats. Counted in
-        // 48 kHz-equivalent steps, so the MIDI note's reclocking still bends the delay with the pitch.
-        const auto beatSteps = 60.0 / juce::jlimit (40.0, 220.0, p.bpm) * 48000.0;
-        const auto delaySamples = juce::jlimit (1600, bufSize - 64, (int) (beatSteps * (0.25 + p1 * 1.25)));
-        // Past 90% the feedback is above unity and the echoes self-oscillate, darkening through the
-        // tape-head filter while the tanh in the write holds them at full level.
-        const auto fb = 0.1 + p2 * 1.0;
-        lfoPhase += 0.000045;
-        if (lfoPhase >= 1.0) lfoPhase -= 1.0;
-        const auto wow = std::sin (lfoPhase * twoPi) * 14.0;
-
-        const auto dL = (double) delaySamples + wow;
-        const auto dR = (double) (int) ((double) delaySamples * 0.75) - wow;
-        const auto rL = (writeIdx - (int) std::floor (dL) + bufSize) & (bufSize - 1);
-        const auto rR = (writeIdx - (int) std::floor (dR) + bufSize) & (bufSize - 1);
-
-        // Tape head warmth
-        lpStateL += (bufL[(size_t) rL] - lpStateL) * 0.42;
-        lpStateR += (bufR[(size_t) rR] - lpStateR) * 0.42;
-        wetL = lpStateL;
-        wetR = lpStateR;
-
-        bufL[(size_t) writeIdx] = (float) (fastTanh (inL + wetL * fb * 0.8 + wetR * fb * 0.2));
-        bufR[(size_t) writeIdx] = (float) (fastTanh (inR + wetR * fb * 0.8 + wetL * fb * 0.2));
-        writeIdx = (writeIdx + 1) & (bufSize - 1);
-    }
-    else if (eff == lofiCrunch)
-    {
-        const auto levels = std::pow (2.0, 12.0 - p1 * 9.5); // 12-bit down to 2.5-bit
-        const auto grit = 1.0 + p2 * 5.0;
-        wetL = std::round (fastTanh (inL * grit) * levels) / levels;
-        wetR = std::round (fastTanh (inR * grit) * levels) / levels;
-    }
-    else if (eff == combResonator)
-    {
-        const auto res = 0.72 + p1 * 0.27;
-        const auto spread = 1.0 + p2 * 0.08;
-        // ~183 samples is about C4 at 48 kHz; the note ratio retunes it.
-        const auto lenL = juce::jlimit (24, 3800, (int) (183.0 / std::max (effClock, 0.25)));
-        const auto lenR = juce::jlimit (24, 3800, (int) ((double) lenL * spread));
-
-        const auto cL = combL[(size_t) ((combIdx - lenL + combSize) & (combSize - 1))];
-        const auto cR = combR[(size_t) ((combIdx - lenR + combSize) & (combSize - 1))];
-        combLpL += (cL - combLpL) * 0.55;
-        combLpR += (cR - combLpR) * 0.55;
-
-        combL[(size_t) combIdx] = (float) (fastTanh (inL * 0.65 + combLpL * res));
-        combR[(size_t) combIdx] = (float) (fastTanh (inR * 0.65 + combLpR * res));
-        combIdx = (combIdx + 1) & (combSize - 1);
-
-        wetL = combLpL;
-        wetR = combLpR;
-    }
-    else if (eff == spectralFreeze)
-    {
-        const auto frozen = p.freezeLatch || p1 > 0.55;
-        const auto blur = 0.2 + p2 * 0.75;
-        if (! frozen)
+        // An 80s reverse-gate reverb: a burst of echoes that grows louder across the gate time and then
+        // stops dead, so every note swells in backwards. Knob 1 sets the gate, 120 ms to 1 s.
+        const auto gate = 5760.0 + p1 * 42240.0;
+        double sumL = 0.0, sumR = 0.0;
+        for (int k = 0; k < reverseTaps; ++k)
         {
-            freezeL[(size_t) freezeWrite] = (float) (inL);
-            freezeR[(size_t) freezeWrite] = (float) (inR);
-            freezeWrite = (freezeWrite + 1) % freezeLen;
+            sumL += readInterp (bufL, writeIdx, gate * reverseTapPos[0][k]) * reverseTapGain[0][k];
+            sumR += readInterp (bufR, writeIdx, gate * reverseTapPos[1][k]) * reverseTapGain[1][k];
+        }
+        // The units of the day stopped at about 10 kHz; this keeps the burst from sounding brittle.
+        const auto tone = onePoleAt48k (7000.0);
+        reverseTone[0] += (sumL - reverseTone[0]) * tone;
+        reverseTone[1] += (sumR - reverseTone[1]) * tone;
+        wetL = reverseTone[0];
+        wetR = reverseTone[1];
+
+        // Knob 2 feeds the burst back in, so swells pile up into a wash. The taps boost some frequencies
+        // above unity, so past 0.3 (measured) the long gates hang on forever instead of fading.
+        const auto fb = p2 * 0.3;
+        bufL[(size_t) writeIdx] = (float) fastTanh (inL + wetL * fb);
+        bufR[(size_t) writeIdx] = (float) fastTanh (inR + wetR * fb);
+        writeIdx = (writeIdx + 1) & (bufSize - 1);
+    }
+    else if (eff == bitcrushFlanger)
+    {
+        // Bitcrush, then flange the crushed sound. Knob 1 crushes: from 12 bits at the full 48 kHz down to
+        // 2 bits held for 24 steps (2 kHz), so the low sample rate adds its own aliasing whine.
+        const auto levels = std::pow (2.0, 12.0 - p1 * 10.0);
+        const auto holdSteps = 1.0 + p1 * p1 * 23.0;
+        crushPhase += 1.0 / holdSteps;
+        if (crushPhase >= 1.0)
+        {
+            crushPhase -= std::floor (crushPhase);
+            crushHold[0] = std::round (inL * levels) / levels;
+            crushHold[1] = std::round (inR * levels) / levels;
         }
 
-        freezeRead = (freezeRead + 1) % freezeLen;
-        const auto pA = freezeRead;
-        const auto pB = (freezeRead + freezeLen / 2) % freezeLen;
-        const auto wA = 0.5 - 0.5 * std::cos (twoPi * (double) pA / freezeLen);
-        const auto wB = 0.5 - 0.5 * std::cos (twoPi * (double) pB / freezeLen);
+        // Knob 2 takes the flanger from subtle to madness: the sweep widens (0.2 to 2.5 ms), speeds up
+        // (0.12 to 1 Hz) and the feedback climbs to 0.9 for the ringing jet sound. The right side sweeps
+        // a quarter cycle behind the left for width.
+        flangePhase = std::fmod (flangePhase + (0.12 + p2 * 0.9) / 48000.0, 1.0);
+        const auto sweep = 8.0 + p2 * 112.0;
+        const auto fb = p2 * 0.9;
+        const auto delayL = 1.0 + sweep * (0.5 + 0.5 * std::sin (flangePhase * twoPi));
+        const auto delayR = 1.0 + sweep * (0.5 + 0.5 * std::sin ((flangePhase + 0.25) * twoPi));
+        const auto flangedL = readInterp (flangeL, flangeIdx, delayL);
+        const auto flangedR = readInterp (flangeR, flangeIdx, delayR);
+        const auto fedL = fastTanh (crushHold[0] + flangedL * fb);
+        const auto fedR = fastTanh (crushHold[1] + flangedR * fb);
+        flangeL[(size_t) flangeIdx] = (float) fedL;
+        flangeR[(size_t) flangeIdx] = (float) fedR;
+        flangeIdx = (flangeIdx + 1) & (flangeSize - 1);
 
-        const auto rawL = freezeL[(size_t) pA] * wA + freezeL[(size_t) pB] * wB;
-        const auto rawR = freezeR[(size_t) pA] * wA + freezeR[(size_t) pB] * wB;
-        lpStateL += (rawL - lpStateL) * (1.0 - blur * 0.85);
-        lpStateR += (rawR - lpStateR) * (1.0 - blur * 0.85);
+        // Equal parts of the feedback point and the delayed copy: that cuts full-depth notches at any
+        // feedback, while the feedback raises ringing peaks between them. The level keeps the average
+        // loudness steady as those peaks grow (average power gain of this filter is 2 / (1 - fb)).
+        const auto level = std::sqrt ((1.0 - fb) / 2.0);
+        wetL = (fedL + flangedL) * level;
+        wetR = (fedR + flangedR) * level;
+    }
+    else if (eff == fuzzTremolo)
+    {
+        // Fuzz: cut the lows first so the fuzz stays tight, then a lot of gain into clipping. The offset
+        // inside the tanh clips one side of the wave sooner, for the ragged, sputtery edge of an old fuzz.
+        // Knob 1 sets the gain, x4 to x120 (+12 to +42 dB).
+        const auto gain = 4.0 * std::pow (30.0, p1);
+        constexpr double bias = 0.3;
+        const auto lowCut = onePoleAt48k (120.0);
+        const auto fizzCut = onePoleAt48k (4000.0); // tames the fizz the clipping adds
+        double fuzzed[2];
+        const double in[2] = { inL, inR };
+        for (int side = 0; side < 2; ++side)
+        {
+            fuzzLowCut[side] += (in[side] - fuzzLowCut[side]) * lowCut;
+            const auto clipped = fastTanh ((in[side] - fuzzLowCut[side]) * gain + bias) - fastTanh (bias);
+            fuzzTone[side] += (clipped - fuzzTone[side]) * fizzCut;
+            fuzzed[side] = fuzzTone[side] * 0.35; // clipped to full scale is far louder than what went in
+        }
 
-        wetL = frozen ? lpStateL * 1.35 : inL * 0.4 + lpStateL * 0.6;
-        wetR = frozen ? lpStateR * 1.35 : inR * 0.4 + lpStateR * 0.6;
+        // Tremolo after the fuzz, so it chops the sustain. Knob 2 at zero is off; turning it up brings the
+        // depth in over the first quarter and speeds it up from 1.5 to 12 Hz.
+        tremPhase = std::fmod (tremPhase + (1.5 + p2 * 10.5) / 48000.0, 1.0);
+        const auto depth = std::min (1.0, p2 * 4.0) * 0.9;
+        const auto gainNow = 1.0 - depth * (0.5 + 0.5 * std::sin (tremPhase * twoPi));
+        wetL = fuzzed[0] * gainNow;
+        wetR = fuzzed[1] * gainNow;
+    }
+    else if (eff == microlooper)
+    {
+        // Everything played goes into the history buffer, so a capture can start a little before the
+        // note crossed the threshold and keep its attack.
+        bufL[(size_t) writeIdx] = (float) inL;
+        bufR[(size_t) writeIdx] = (float) inR;
+        writeIdx = (writeIdx + 1) & (bufSize - 1);
+
+        // Knob 1 is the threshold, -48 to -6 dB. A note louder than it starts a capture; the level has
+        // to drop 6 dB below it again before the next note can, so one note captures once.
+        const auto threshold = juce::Decibels::decibelsToGain (-48.0 + p1 * 42.0);
+        loopEnv = std::max (std::max (std::abs (inL), std::abs (inR)), loopEnv * 0.9996); // ~50 ms release
+        if (! loopArmed && loopEnv < threshold * 0.5)
+            loopArmed = true;
+        if (loopArmed && captureCount < 0 && swapFade == 0.0 && loopEnv > threshold)
+        {
+            loopArmed = false;
+            captureCount = 0;
+            // Knob 2 sets the length of the next capture, 80 ms to 1.3 s.
+            captureLen = (int) (3840.0 + p2 * 58560.0);
+        }
+
+        // A capture fills the loop that isn't playing, copying from the history 5 ms behind the write head.
+        // The playing loop carries on until the new one is complete.
+        if (captureCount >= 0)
+        {
+            const auto from = (size_t) ((writeIdx - loopPreRoll + bufSize) & (bufSize - 1));
+            loopBuf[1 - liveLoop][0][(size_t) captureCount] = bufL[from];
+            loopBuf[1 - liveLoop][1][(size_t) captureCount] = bufR[from];
+            if (++captureCount == captureLen)
+            {
+                // Swap: the old loop fades out over 10 ms from where it was while the new one starts.
+                oldLoopPos = loopPos;
+                swapFade = hasLoop ? 1.0 : 0.0;
+                liveLoop = 1 - liveLoop;
+                loopLen[liveLoop] = captureLen;
+                loopPos = 0;
+                captureCount = -1;
+                hasLoop = true;
+            }
+        }
+
+        if (hasLoop)
+        {
+            wetL = loopSample (liveLoop, loopPos, 0);
+            wetR = loopSample (liveLoop, loopPos, 1);
+            loopPos = (loopPos + 1) % loopLen[liveLoop];
+            if (swapFade > 0.0)
+            {
+                wetL += loopSample (1 - liveLoop, oldLoopPos, 0) * swapFade;
+                wetR += loopSample (1 - liveLoop, oldLoopPos, 1) * swapFade;
+                oldLoopPos = (oldLoopPos + 1) % loopLen[1 - liveLoop];
+                swapFade = std::max (0.0, swapFade - 1.0 / 480.0);
+            }
+        }
     }
 }
 
@@ -342,9 +553,7 @@ void ObsolescenceEngineA::process (float* l, float* r, const float* sidechain, i
             default: break;
         }
 
-        // The Comb Resonator takes musical pitch from its comb length, so it steps at the base clock.
-        const auto stepRate = p.effect == combResonator ? juce::jlimit (0.25, 2.0, p.baseClock)
-                                                        : juce::jlimit (0.125, 3.5, effClock);
+        const auto stepRate = juce::jlimit (0.125, 3.5, effClock);
 
         tickAccum += stepRate * stepRateScale;
         while (tickAccum >= 1.0)
@@ -352,7 +561,7 @@ void ObsolescenceEngineA::process (float* l, float* r, const float* sidechain, i
             tickAccum -= 1.0;
             prevOutL = currOutL;
             prevOutR = currOutR;
-            stepDsp (l[i], r[i], p1, p2, effClock, p, currOutL, currOutR);
+            stepDsp (l[i], r[i], p1, p2, p, currOutL, currOutR);
         }
 
         // Blend crunchy sample-and-hold (slow clock) with smooth interpolation
@@ -380,24 +589,55 @@ void ObsolescenceEngineB::prepare (double newSampleRate)
     scAttack = coeffForRate (0.04, sampleRate);
     scRelease = coeffForRate (0.0012, sampleRate);
 
-    // The buffer is 65536 samples at 48 kHz. Keeping that length (scaled to the
-    // sample rate) matters for Reverse Echo, whose read head can wrap round the buffer.
-    maxDelay = (int) (65536.0 * srScale);
-    bufSize = (int) juce::nextPowerOfTwo (maxDelay);
+    // The history buffer is 65536 samples at 48 kHz (1.37 s), scaled to the sample rate: room for the
+    // Glitch's 600 ms snippets with plenty to spare.
+    bufSize = (int) juce::nextPowerOfTwo ((int) (65536.0 * srScale));
     resetBuffer (bufL, bufSize);
     resetBuffer (bufR, bufSize);
 
-    writeIdx = revPosL = revPosR = 0;
+    // The Delay has its own buffer, long enough for 2.7 s at this sample rate.
+    const auto delaySize = (int) juce::nextPowerOfTwo ((int) (2.7 * sampleRate) + 2);
+    resetBuffer (delayL, delaySize);
+    resetBuffer (delayR, delaySize);
+    delayIdx = 0;
+    delayTime = 0.0;
+    delayTone[0] = delayTone[1] = 0.0;
+    delayGlide = 1.0 - std::exp (-1.0 / (0.08 * sampleRate));
+
+    for (auto& line : tailBuf)
+        resetBuffer (line, (int) juce::nextPowerOfTwo ((int) (3300.0 * srScale) + 64));
+    std::fill (std::begin (tailDamp), std::end (tailDamp), 0.0);
+    tailIdx = 0;
+    tailDampCoeff = 1.0 - std::exp (-twoPi * 7000.0 / sampleRate); // highs fade faster than lows, as in a room
+
+    duckEnv = 0.0;
+    duckReleased = true;
+    drainLeft = 0;
+    duckAttack = 1.0 - std::exp (-1.0 / (0.005 * sampleRate));
+    duckRelease = 1.0 - std::exp (-1.0 / (0.3 * sampleRate));
+
+    writeIdx = 0;
+    riserPos = riserPhaseUp = riserPhaseDown = 0.0;
+    riserIc1[0] = riserIc1[1] = riserIc2[0] = riserIc2[1] = 0.0;
+    riserGlide = 1.0 - std::exp (-1.0 / (0.02 * sampleRate));
     phaseL = prevPhaseL = prevPhaseR = 0.0;
     phaseR = 0.5;
     shValL = shValR = scEnv = 0.0;
     chaosL = 0.2;
     chaosR = -0.3;
-    holdCountL = holdCountR = holdValL = holdValR = 0.0;
-    std::fill (std::begin (apL), std::end (apL), 0.0);
-    std::fill (std::begin (apR), std::end (apR), 0.0);
-    svfLowL = svfBandL = svfLowR = svfBandR = 0.0;
-    ringPhaseL = ringPhaseR = 0.0;
+    resetBuffer (glitchBuf[0], (int) (0.6 * sampleRate) + 1);
+    resetBuffer (glitchBuf[1], (int) (0.6 * sampleRate) + 1);
+    glitchActive = false;
+    glitchSlotLeft = glitchLen = glitchRepeats = 0;
+    glitchPos = 0.0;
+    glitchLive = 1.0;
+    glitchFade = 1.0 - std::exp (-1.0 / (0.003 * sampleRate));
+    distLowCut[0] = distLowCut[1] = distTone[0] = distTone[1] = 0.0;
+    shiftPhase = 0.0;
+    std::fill (&hilbertState[0][0][0], &hilbertState[0][0][0] + 2 * 8 * 4, 0.0);
+    hilbertDelayed[0] = hilbertDelayed[1] = 0.0;
+    shiftLowCut[0] = shiftLowCut[1] = shiftTone[0] = shiftTone[1] = 0.0;
+    pitchPhase = pitchTone[0] = pitchTone[1] = 0.0;
 }
 
 double ObsolescenceEngineB::evalLfo (double phase, bool isRight, double envVal, const Params& p)
@@ -431,6 +671,67 @@ double ObsolescenceEngineB::evalLfo (double phase, bool isRight, double envVal, 
     }
 }
 
+// Reverb tail: eight delay lines mixed into each other every pass (an 8x8 Hadamard matrix, done
+// as three butterfly stages), each losing a little top end and level per pass. Left feeds the even
+// lines and right the odd ones, and they come out the same way, so the tail stays true stereo.
+// Engine B's LFO stretches the lines very slightly, which keeps the tail from ringing metallic.
+void ObsolescenceEngineB::reverbTail (double inL, double inR, double decaySeconds, double modL, double modR,
+                                      double& outL, double& outR)
+{
+    double lines[8];
+    const auto size = (int) tailBuf[0].size();
+    for (int c = 0; c < 8; ++c)
+    {
+        const auto wobble = (c % 2 == 0 ? modL : modR) * (c < 4 ? 6.0 : -6.0) * srScale;
+        const auto length = tailLen[c] * srScale + wobble;
+        const auto raw = readInterp (tailBuf[c], tailIdx, length);
+        tailDamp[c] += (raw - tailDamp[c]) * tailDampCoeff;
+        // Per-pass gain for a 60 dB fall in decaySeconds, given this line's length.
+        lines[c] = tailDamp[c] * std::pow (10.0, -3.0 * length / (decaySeconds * sampleRate));
+    }
+
+    outL = (lines[0] + lines[2] + lines[4] + lines[6]) * 0.5;
+    outR = (lines[1] + lines[3] + lines[5] + lines[7]) * 0.5;
+
+    for (int span = 1; span < 8; span *= 2)
+        for (int i = 0; i < 8; i += span * 2)
+            for (int j = i; j < i + span; ++j)
+            {
+                const auto a = lines[j], b = lines[j + span];
+                lines[j] = a + b;
+                lines[j + span] = a - b;
+            }
+
+    for (int c = 0; c < 8; ++c)
+        tailBuf[c][(size_t) tailIdx] = (float) (lines[c] * (1.0 / std::sqrt (8.0)) + (c % 2 == 0 ? inL : inR) * 0.5);
+    tailIdx = (tailIdx + 1) & (size - 1);
+}
+
+// Pitch Delay's frequency shifter: two chains of allpass filters whose outputs stay 90 degrees apart
+// across the audio band (a Hilbert transformer; coefficients by Olli Niemitalo). Multiplying the pair by
+// a cosine and sine at the shift frequency and adding keeps only one shifted copy, moved up or down.
+double ObsolescenceEngineB::frequencyShift (int side, double x, double phase)
+{
+    static constexpr double coeffs[8] = { 0.6923878, 0.9360654322959, 0.9882295226860, 0.9987488452737,     // chain A
+                                          0.4021921162426, 0.8561710882420, 0.9722909545651, 0.9952884791278 }; // chain B
+    double chain[2] = { x, x };
+    for (int k = 0; k < 8; ++k)
+    {
+        auto& s = hilbertState[side][k]; // x[n-1], x[n-2], y[n-1], y[n-2]
+        auto& v = chain[k / 4];
+        const auto a2 = coeffs[k] * coeffs[k];
+        const auto y = a2 * (v + s[3]) - s[1];
+        s[1] = s[0]; s[0] = v;
+        s[3] = s[2]; s[2] = y;
+        v = y;
+    }
+    // Chain B runs one sample behind chain A.
+    const auto inPhase = chain[0];
+    const auto quadrature = hilbertDelayed[side];
+    hilbertDelayed[side] = chain[1];
+    return inPhase * std::cos (phase * twoPi) + quadrature * std::sin (phase * twoPi); // chain B lags, hence the +
+}
+
 void ObsolescenceEngineB::process (float* l, float* r, const float* sidechain, int numSamples, const Params& p)
 {
     mixSmoothed.setTargetValue (p.mix);
@@ -442,18 +743,9 @@ void ObsolescenceEngineB::process (float* l, float* r, const float* sidechain, i
     }
 
     const auto mask = bufSize - 1;
-    const auto beatSamples = (int) (60.0 / juce::jlimit (40.0, 220.0, p.bpm) * (double) sampleRate);
+    const auto beatSeconds = 60.0 / juce::jlimit (20.0, 300.0, p.bpm);
     const auto speed = p.clockSpeed;
     const auto sr = (double) sampleRate;
-
-    // Linear-interpolated read `delay` samples behind the write head.
-    auto readInterp = [&] (const std::vector<float>& buf, double delay)
-    {
-        const auto i0 = (writeIdx - (int) delay + bufSize) & mask;
-        const auto i1 = (i0 - 1 + bufSize) & mask;
-        const auto frac = delay - std::floor (delay);
-        return buf[(size_t) i0] * (1.0 - frac) + buf[(size_t) i1] * frac;
-    };
 
     for (int i = 0; i < numSamples; ++i)
     {
@@ -498,150 +790,298 @@ void ObsolescenceEngineB::process (float* l, float* r, const float* sidechain, i
 
         switch (p.effect)
         {
-            case dualDelay:
+            case delay:
             {
-                const auto baseDelay = juce::jlimit (120, maxDelay - 512, (int) ((double) beatSamples * (0.25 + p.param1 * 1.25) / speed));
-                const auto dL = juce::jlimit (64.0, (double) (maxDelay - 64), (double) baseDelay + modL * 240.0 * srScale);
-                const auto dR = juce::jlimit (64.0, (double) (maxDelay - 64), (double) (int) ((double) baseDelay * 0.75) + modR * 240.0 * srScale);
-                wetL = readInterp (bufL, dL);
-                wetR = readInterp (bufR, dR);
+                // Knob 1 picks a note value of the tempo (tap tempo, MIDI clock or the BPM), from a 1/16 up to
+                // a half note, capped at 2.7 s. The 0.5x/2x clock switch doubles or halves it.
+                static constexpr double beats[] = { 0.25, 1.0 / 3.0, 0.5, 2.0 / 3.0, 0.75, 1.0, 1.5, 2.0 };
+                const auto beat = beats[juce::jlimit (0, 7, (int) (p.param1 * 8.0))];
+                const auto target = std::min (beatSeconds * beat / speed, 2.7) * sr;
 
-                // Above about 91% the loop gain passes unity and the repeats run away; the tanh holds them.
+                // Glide to a new time over about 80 ms instead of jumping, which would click.
+                delayTime += (target - delayTime) * delayGlide;
+                const auto dL = std::max (1.0, delayTime + modL * 240.0 * srScale);
+                const auto dR = std::max (1.0, delayTime + modR * 240.0 * srScale);
+                wetL = readInterp (delayL, delayIdx, dL);
+                wetR = readInterp (delayR, delayIdx, dR);
+
+                // Each repeat loses a little top end, as on most pedal delays, so long feedback trails soften
+                // instead of turning harsh. Above about 91% the repeats run away; the tanh holds them.
+                const auto tone = 1.0 - std::exp (-twoPi * 7000.0 / sr);
+                delayTone[0] += (wetL - delayTone[0]) * tone;
+                delayTone[1] += (wetR - delayTone[1]) * tone;
                 const auto fb = effFeedback * 1.1;
-                bufL[(size_t) writeIdx] = (float) (fastTanh (inL + wetR * fb));
-                bufR[(size_t) writeIdx] = (float) (fastTanh (inR + wetL * fb));
+                delayL[(size_t) delayIdx] = (float) fastTanh (inL + delayTone[0] * fb);
+                delayR[(size_t) delayIdx] = (float) fastTanh (inR + delayTone[1] * fb);
+                delayIdx = (delayIdx + 1) & ((int) delayL.size() - 1);
                 break;
             }
-            case granularCloud:
+            case reverb:
             {
-                const auto grainSize = juce::jlimit ((int) (256.0 * srScale), (int) (16384.0 * srScale),
-                                                     (int) ((900.0 + p.param1 * 9000.0) * srScale / speed));
-                revPosL = (revPosL + 1) % grainSize;
-                revPosR = (revPosR + (speed > 1.0 ? 2 : 1)) % grainSize;
+                // True stereo: the left and right inputs stay separate all the way through, so a sound
+                // panned left reverberates from the left first instead of from a mono sum.
+                bufL[(size_t) writeIdx] = inL;
+                bufR[(size_t) writeIdx] = inR;
 
-                const auto offsetL = (int) ((modL * 0.5 + 0.5) * (double) grainSize * 1.5) + revPosL;
-                const auto offsetR = (int) ((modR * 0.5 + 0.5) * (double) grainSize * 1.5) + revPosR;
-                const auto winL = 0.5 - 0.5 * std::cos (twoPi * (double) revPosL / (double) grainSize);
-                const auto winR = 0.5 - 0.5 * std::cos (twoPi * (double) revPosR / (double) grainSize);
-
-                wetL = bufL[(size_t) ((writeIdx - offsetL - 64 + bufSize) & mask)] * winL * 1.4;
-                wetR = bufR[(size_t) ((writeIdx - offsetR - 64 + bufSize) & mask)] * winR * 1.4;
-
-                const auto fb = effFeedback * 0.78;
-                bufL[(size_t) writeIdx] = (float) (fastTanh (inL + wetR * fb));
-                bufR[(size_t) writeIdx] = (float) (fastTanh (inR + wetL * fb));
-                break;
-            }
-            case phaserMatrix:
-            {
-                const auto baseFreq = 180.0 + p.param1 * 1800.0 * speed;
-                const auto freqL = juce::jlimit (60.0, 12000.0, baseFreq * std::pow (2.0, modL * 2.2));
-                const auto freqR = juce::jlimit (60.0, 12000.0, baseFreq * std::pow (2.0, modR * 2.2));
-                const auto tL = std::tan (pi * freqL / sr);
-                const auto tR = std::tan (pi * freqR / sr);
-                const auto kL = (1.0 - tL) / (1.0 + tL);
-                const auto kR = (1.0 - tR) / (1.0 + tR);
-                const auto fb = effFeedback * 0.78;
-
-                auto xL = fastTanh (inL + apL[5] * fb);
-                auto xR = fastTanh (inR + apR[5] * fb);
-                for (int s = 0; s < 6; ++s)
+                // Early reflections: eight taps per side, 7 to 80 ms, alternating between this side's
+                // input and the other's, each one quieter than the last.
+                double earlyL = 0.0, earlyR = 0.0;
+                for (const auto& tap : earlyTaps)
                 {
-                    const auto yL = -kL * xL + apL[s];
-                    apL[s] = xL + kL * yL;
-                    xL = yL;
-
-                    const auto yR = -kR * xR + apR[s];
-                    apR[s] = xR + kR * yR;
-                    xR = yR;
+                    const auto dL = (int) (tap.leftMs * 0.001 * sr), dR = (int) (tap.rightMs * 0.001 * sr);
+                    const auto& fromL = tap.crossed ? bufR : bufL;
+                    const auto& fromR = tap.crossed ? bufL : bufR;
+                    earlyL += fromL[(size_t) ((writeIdx - dL + bufSize) & mask)] * tap.gain;
+                    earlyR += fromR[(size_t) ((writeIdx - dR + bufSize) & mask)] * tap.gain;
                 }
-                wetL = (inL + xL) * 0.7;
-                wetR = (inR + xR) * 0.7;
+
+                // Knob 2 sets how long the tail lasts, 0.5 to 10 s to die away by 60 dB.
+                const auto decaySeconds = 0.5 * std::pow (20.0, effFeedback);
+                double tailL = 0.0, tailR = 0.0;
+                reverbTail (earlyL, earlyR, decaySeconds, modL, modR, tailL, tailR);
+
+                // Knob 1 blends from only the early reflections to only the tail, at even loudness.
+                const auto blend = p.param1 * pi * 0.5;
+                wetL = earlyL * std::cos (blend) + tailL * std::sin (blend);
+                wetR = earlyR * std::cos (blend) + tailR * std::sin (blend);
                 break;
             }
-            case flangerJet:
+            case distortion:
             {
-                const auto center = (35.0 + p.param1 * 180.0) * srScale / speed;
-                const auto dL = juce::jlimit (4.0 * srScale, 1024.0 * srScale, center + modL * center * 0.82);
-                const auto dR = juce::jlimit (4.0 * srScale, 1024.0 * srScale, center + modR * center * 0.82);
-                wetL = readInterp (bufL, dL);
-                wetR = readInterp (bufR, dR);
+                // Knob 1 drives it: x2 to x100 (+6 to +40 dB). The lows are cut first so it stays tight.
+                const auto drive = 2.0 * std::pow (50.0, p.param1);
+                const auto lowCut = 1.0 - std::exp (-twoPi * 80.0 / sr);
+                const auto tone = 1.0 - std::exp (-twoPi * 6000.0 / sr); // softens the top the clipping adds
 
-                const auto fb = (effFeedback - 0.15) * 0.92; // bipolar: below 0.15 the feedback inverts
-                bufL[(size_t) writeIdx] = (float) (fastTanh (inL + wetL * fb));
-                bufR[(size_t) writeIdx] = (float) (fastTanh (inR + wetR * fb));
-                break;
-            }
-            case clockCrush:
-            {
-                const auto baseStep = (1.0 + p.param1 * 38.0) * srScale / speed;
-                const auto stepL = juce::jlimit (1.0, 80.0 * srScale, baseStep * (1.0 + modL * 0.85));
-                const auto stepR = juce::jlimit (1.0, 80.0 * srScale, baseStep * (1.0 + modR * 0.85));
-                const auto drive = 1.0 + p.param2 * 4.5;
-
-                holdCountL += 1.0;
-                if (holdCountL >= stepL)
+                // Knob 2 is the texture, and Engine B's LFO (and DYNAMIC, set to its knob 2 target) moves it: from smooth (0) through hard
+                // clipping (0.5) to wavefolding (1), where loud peaks fold back down into a gritty, broken sound.
+                const double in[2] = { inL, inR };
+                const double mod[2] = { modL, modR };
+                double out[2];
+                for (int side = 0; side < 2; ++side)
                 {
-                    holdCountL -= stepL;
-                    holdValL = fastTanh (inL * drive);
+                    distLowCut[side] += (in[side] - distLowCut[side]) * lowCut;
+                    const auto x = (in[side] - distLowCut[side]) * drive;
+                    const auto texture = juce::jlimit (0.0, 1.0, effFeedback + mod[side] * 0.25);
+                    const auto smooth = fastTanh (x);
+                    const auto hard = juce::jlimit (-1.0, 1.0, x);
+                    const auto folded = std::sin (x);
+                    const auto shaped = texture < 0.5 ? smooth + (hard - smooth) * texture * 2.0
+                                                      : hard + (folded - hard) * (texture - 0.5) * 2.0;
+                    distTone[side] += (shaped - distTone[side]) * tone;
+                    out[side] = distTone[side] * 0.4; // clipped to full scale is far louder than what went in
                 }
-                holdCountR += 1.0;
-                if (holdCountR >= stepR)
+                wetL = out[0];
+                wetR = out[1];
+                break;
+            }
+            case duckedReverb:
+            {
+                // Follows the sidechain (the playing itself, or the external sidechain): quick to duck
+                // (5 ms), slow to let go (300 ms), so the reverb swells back in once you stop.
+                const auto level = std::abs (sidechain[i]);
+                duckEnv += (level - duckEnv) * (level > duckEnv ? duckAttack : duckRelease);
+
+                // Knob 1 sets how easily it ducks: the threshold falls from -12 to -48 dB, and 12 dB
+                // above it the reverb is gone completely.
+                const auto overDb = juce::Decibels::gainToDecibels (duckEnv, -100.0) - (-12.0 - p.param1 * 36.0);
+                const auto duck = juce::jlimit (0.0, 1.0, overDb / 12.0);
+
+                // Each new duck refreshes the reverb: the old tail is drained for 150 ms while it can't be
+                // heard, so what blooms when you stop is only the latest phrase.
+                if (duck > 0.5 && duckReleased)
                 {
-                    holdCountR -= stepR;
-                    holdValR = fastTanh (inR * drive);
+                    duckReleased = false;
+                    drainLeft = (int) (0.15 * sr);
                 }
-                wetL = holdValL;
-                wetR = holdValR;
+                else if (duck < 0.1)
+                {
+                    duckReleased = true;
+                }
+
+                // Knob 2 sets the decay, 0.5 to 10 s, as on the Reverb.
+                const auto decaySeconds = drainLeft > 0 ? 0.05 : 0.5 * std::pow (20.0, effFeedback);
+                drainLeft = std::max (0, drainLeft - 1);
+                double tailL = 0.0, tailR = 0.0;
+                reverbTail (inL, inR, decaySeconds, modL, modR, tailL, tailR);
+                wetL = tailL * (1.0 - duck);
+                wetR = tailR * (1.0 - duck);
                 break;
             }
-            case freqShifter:
+            case glitch:
             {
-                const auto shiftHz = (15.0 + p.param1 * 480.0) * speed;
-                const auto fL = juce::jlimit (1.0, 4000.0, shiftHz * (1.0 + modL * 0.75));
-                const auto fR = juce::jlimit (1.0, 4000.0, shiftHz * (1.0 + modR * 0.75));
-                ringPhaseL = std::fmod (ringPhaseL + fL / sr, 1.0);
-                ringPhaseR = std::fmod (ringPhaseR + fR / sr, 1.0);
+                bufL[(size_t) writeIdx] = inL;
+                bufR[(size_t) writeIdx] = inR;
 
-                wetL = fastTanh (inL * std::sin (ringPhaseL * twoPi) * (1.0 + effFeedback));
-                wetR = fastTanh (inR * std::cos (ringPhaseR * twoPi) * (1.0 + effFeedback));
+                // Each slot (knob 1: 20 to 600 ms) rolls the dice. Knob 2 is the chance a slot glitches, nudged by
+                // Engine B's LFO. A glitch grabs what was just played, 50 to 100% of a slot long, and plays it
+                // one to three times, forwards or reversed at random, while the live sound is muted.
+                const auto slot = (0.02 + p.param1 * 0.58) * sr;
+                if (! glitchActive && --glitchSlotLeft <= 0)
+                {
+                    glitchSlotLeft = (int) slot;
+                    if (random.nextDouble() < effFeedback + modL * 0.3)
+                    {
+                        glitchLen = std::max (2, (int) (slot * (0.5 + 0.5 * random.nextDouble())));
+                        for (int k = 0; k < glitchLen; ++k)
+                        {
+                            const auto from = (size_t) ((writeIdx - glitchLen + 1 + k + bufSize) & mask);
+                            glitchBuf[0][(size_t) k] = bufL[from];
+                            glitchBuf[1][(size_t) k] = bufR[from];
+                        }
+                        glitchReverse = random.nextBool();
+                        glitchRepeats = 1 + random.nextInt (3);
+                        glitchPos = 0.0;
+                        glitchActive = true;
+                    }
+                }
+
+                // Mute or unmute the live sound over 3 ms rather than cutting it, which would click.
+                glitchLive += ((glitchActive ? 0.0 : 1.0) - glitchLive) * glitchFade;
+                wetL = inL * glitchLive;
+                wetR = inR * glitchLive;
+
+                if (glitchActive)
+                {
+                    // The 0.5x/2x clock switch plays the snippets an octave down or up.
+                    const auto at = glitchReverse ? (double) glitchLen - 1.0 - glitchPos : glitchPos;
+                    const auto i0 = (size_t) at;
+                    const auto i1 = std::min (i0 + 1, (size_t) glitchLen - 1);
+                    const auto frac = at - std::floor (at);
+                    const auto fadeLen = 0.003 * sr; // 3 ms fades at each end of a pass, so the seams don't click
+                    const auto edge = std::min ({ 1.0, glitchPos / fadeLen, ((double) glitchLen - glitchPos) / fadeLen });
+                    wetL += (glitchBuf[0][i0] * (1.0 - frac) + glitchBuf[0][i1] * frac) * edge;
+                    wetR += (glitchBuf[1][i0] * (1.0 - frac) + glitchBuf[1][i1] * frac) * edge;
+
+                    glitchPos += speed;
+                    if (glitchPos >= (double) glitchLen)
+                    {
+                        glitchPos = 0.0;
+                        if (--glitchRepeats == 0)
+                        {
+                            glitchActive = false;
+                            glitchSlotLeft = 0; // roll again straight away, so at full chance it never stops chopping
+                        }
+                    }
+                }
                 break;
             }
-            case formantFilter:
+            case vintagePitch:
             {
-                // Known quirk: near the 14 kHz top this filter can go unstable at 44.1 kHz.
-                const auto baseCut = 140.0 + p.param1 * p.param1 * 5200.0 * speed;
-                const auto cutL = juce::jlimit (60.0, 14000.0, baseCut * std::pow (2.0, modL * 2.5));
-                const auto cutR = juce::jlimit (60.0, 14000.0, baseCut * std::pow (2.0, modR * 2.5));
-                const auto q = 0.7 - effFeedback * 0.62;
-                const auto fL = 2.0 * std::sin (pi * cutL / sr);
-                const auto fR = 2.0 * std::sin (pi * cutR / sr);
+                // Knob 1: -12 to +12 semitones. Past one semitone either side it snaps to whole semitones so
+                // fifths and octaves land in tune; inside that it is free, for a slight detune. Engine B's LFO
+                // adds up to half a semitone of wobble, and the 0.5x/2x clock switch drops or raises an octave.
+                const auto knob = -12.0 + p.param1 * 24.0;
+                const auto semitones = std::abs (knob) < 1.0 ? knob : std::round (knob);
+                const auto ratio = std::pow (2.0, (semitones + modL * 0.5) / 12.0) * speed;
 
-                svfLowL += fL * svfBandL;
-                svfBandL += fL * (inL - svfLowL - q * svfBandL);
-                svfLowR += fR * svfBandR;
-                svfBandR += fR * (inR - svfLowR - q * svfBandR);
+                // A 60 ms window: the splices where a head jumps back are what made the first digital pitch
+                // shifters sound warbly; this keeps them.
+                const auto window = 0.06 * sr;
+                pitchPhase = std::fmod (pitchPhase + (1.0 - ratio) / window + 1.0, 1.0);
+                const auto shiftedL = pitchShiftedRead (bufL, writeIdx, pitchPhase, window);
+                const auto shiftedR = pitchShiftedRead (bufR, writeIdx, pitchPhase, window);
 
-                wetL = fastTanh (svfBandL * 0.8 + svfLowL * 0.55);
-                wetR = fastTanh (svfBandR * 0.8 + svfLowR * 0.55);
+                // Those units ran at low sample rates, so nothing much above 8 kHz came out.
+                const auto tone = 1.0 - std::exp (-twoPi * 8000.0 / sr);
+                pitchTone[0] += (shiftedL - pitchTone[0]) * tone;
+                pitchTone[1] += (shiftedR - pitchTone[1]) * tone;
+                wetL = pitchTone[0];
+                wetR = pitchTone[1];
+
+                // Knob 2 feeds the shifted sound back in, so each pass shifts again: rising or falling
+                // cascades of pitches. Kept below unity so they die away.
+                const auto fb = effFeedback * 0.9;
+                bufL[(size_t) writeIdx] = (float) fastTanh (inL + wetL * fb);
+                bufR[(size_t) writeIdx] = (float) fastTanh (inR + wetR * fb);
                 break;
             }
-            default: // reverseEcho
+            case pitchDelay:
             {
-                const auto winLen = juce::jlimit ((int) (1024.0 * srScale), (int) (32768.0 * srScale),
-                                                  (int) ((double) beatSamples * (0.25 + p.param1 * 0.75) / speed));
-                revPosL = (revPosL + 1) % winLen;
-                revPosR = (revPosR + 1) % winLen;
+                // A delay with a frequency shifter in its loop. Every repeat is shifted by the same number of
+                // hertz (not semitones), so the echoes spiral up or down and drift out of tune with each other.
+                // The time is a dotted eighth of the tempo, capped at 2.7 s; Engine B's LFO warps it.
+                const auto target = std::min (beatSeconds * 0.75 / speed, 2.7) * sr;
+                delayTime += (target - delayTime) * delayGlide;
+                const auto dL = std::max (1.0, delayTime + modL * 240.0 * srScale);
+                const auto dR = std::max (1.0, delayTime + modR * 240.0 * srScale);
 
-                const auto rIdxL = (writeIdx - (winLen - revPosL) * 2 + (int) std::floor (modL * 120.0 * srScale) + bufSize) & mask;
-                const auto rIdxR = (writeIdx - (winLen - revPosR) * 2 + (int) std::floor (modR * 120.0 * srScale) + bufSize) & mask;
+                // Knob 1: -300 to +300 Hz per repeat, zero at the centre, finer near it.
+                const auto knob = p.param1 * 2.0 - 1.0;
+                const auto shiftHz = knob * std::abs (knob) * 300.0;
+                shiftPhase = std::fmod (shiftPhase + shiftHz / sr + 1.0, 1.0);
 
-                wetL = bufL[(size_t) rIdxL] * std::sin (pi * (double) revPosL / (double) winLen);
-                wetR = bufR[(size_t) rIdxR] * std::sin (pi * (double) revPosR / (double) winLen);
+                const double delayed[2] = { readInterp (delayL, delayIdx, dL), readInterp (delayR, delayIdx, dR) };
+                const double in[2] = { inL, inR };
+                double shifted[2];
+                const auto lowCut = 1.0 - std::exp (-twoPi * 40.0 / sr);
+                const auto tone = 1.0 - std::exp (-twoPi * 7000.0 / sr);
+                for (int side = 0; side < 2; ++side)
+                {
+                    const auto x = frequencyShift (side, delayed[side], shiftPhase);
+                    // Shifting down pushes lows towards 0 Hz, where they turn to rumble; cut below 40 Hz.
+                    // Shifting up pushes highs into fizz; soften above 7 kHz.
+                    shiftLowCut[side] += (x - shiftLowCut[side]) * lowCut;
+                    shiftTone[side] += ((x - shiftLowCut[side]) - shiftTone[side]) * tone;
+                    shifted[side] = shiftTone[side];
+                }
+                wetL = shifted[0];
+                wetR = shifted[1];
 
-                const auto fb = effFeedback * 0.75;
-                bufL[(size_t) writeIdx] = (float) (fastTanh (inL + wetR * fb));
-                bufR[(size_t) writeIdx] = (float) (fastTanh (inR + wetL * fb));
+                // Knob 2 is the feedback. Above about 91% the repeats run away; the tanh holds them.
+                const auto fb = effFeedback * 1.1;
+                delayL[(size_t) delayIdx] = (float) fastTanh (in[0] + shifted[0] * fb);
+                delayR[(size_t) delayIdx] = (float) fastTanh (in[1] + shifted[1] * fb);
+                delayIdx = (delayIdx + 1) & ((int) delayL.size() - 1);
+                break;
+            }
+            default: // riser
+            {
+                // Knob 1 is the rise, and Engine B's LFO moves it (a ramp shape makes it rise by itself).
+                // Glided over 20 ms so turning it doesn't zipper.
+                riserPos += (p.param1 - riserPos) * riserGlide;
+                const double in[2] = { inL, inR };
+                const double mod[2] = { modL, modR };
+                double filtered[2], rise[2];
+                for (int side = 0; side < 2; ++side)
+                {
+                    // The sweep: the first half closes a low-pass from 20 kHz down to 150 Hz at the start, so it
+                    // opens as the knob rises; the second half raises a high-pass from 20 Hz to 4 kHz, thinning
+                    // it out. The resonance grows towards the top.
+                    rise[side] = juce::jlimit (0.0, 1.0, riserPos + mod[side] * 0.5);
+                    const auto lowHalf = rise[side] < 0.5;
+                    const auto cutoff = lowHalf ? 150.0 * std::pow (20000.0 / 150.0, rise[side] * 2.0)
+                                                : 20.0 * std::pow (4000.0 / 20.0, rise[side] * 2.0 - 1.0);
+                    const auto g = std::tan (pi * std::min (cutoff, sr * 0.45) / sr);
+                    const auto k = 1.0 / (0.8 + rise[side] * 1.6); // 1 / Q, Q from 0.8 to 2.4
+                    // A state-variable filter (Simper's form), stable however fast the cutoff moves.
+                    const auto a1 = 1.0 / (1.0 + g * (g + k)), a2 = g * a1, a3 = g * a2;
+                    const auto v3 = in[side] - riserIc2[side];
+                    const auto v1 = a1 * riserIc1[side] + a2 * v3;
+                    const auto v2 = riserIc2[side] + a2 * riserIc1[side] + a3 * v3;
+                    riserIc1[side] = 2.0 * v1 - riserIc1[side];
+                    riserIc2[side] = 2.0 * v2 - riserIc2[side];
+                    filtered[side] = lowHalf ? v2 : in[side] - k * v1 - v2;
+                }
+                bufL[(size_t) writeIdx] = (float) filtered[0];
+                bufR[(size_t) writeIdx] = (float) filtered[1];
+
+                // Detune and reverb build with the rise, up to the amount knob 2 sets: two voices up to
+                // 30 cents either side, and a 3 s reverb tail.
+                const auto build = (rise[0] + rise[1]) * 0.5 * effFeedback;
+                const auto cents = build * 30.0;
+                const auto window = 0.04 * sr;
+                riserPhaseUp = std::fmod (riserPhaseUp + (1.0 - std::pow (2.0, cents / 1200.0)) / window + 1.0, 1.0);
+                riserPhaseDown = std::fmod (riserPhaseDown + (1.0 - std::pow (2.0, -cents / 1200.0)) / window + 1.0, 1.0);
+                const auto detunedL = (pitchShiftedRead (bufL, writeIdx, riserPhaseUp, window) + pitchShiftedRead (bufL, writeIdx, riserPhaseDown, window)) * 0.5;
+                const auto detunedR = (pitchShiftedRead (bufR, writeIdx, riserPhaseUp, window) + pitchShiftedRead (bufR, writeIdx, riserPhaseDown, window)) * 0.5;
+                const auto voicesL = filtered[0] * (1.0 - build * 0.5) + detunedL * build;
+                const auto voicesR = filtered[1] * (1.0 - build * 0.5) + detunedR * build;
+
+                double tailL = 0.0, tailR = 0.0;
+                reverbTail (voicesL, voicesR, 3.0, modL, modR, tailL, tailR);
+                wetL = voicesL + tailL * build * 1.5;
+                wetR = voicesR + tailR * build * 1.5;
                 break;
             }
         }

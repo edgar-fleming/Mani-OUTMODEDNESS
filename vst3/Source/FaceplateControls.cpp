@@ -46,7 +46,7 @@ int ChoiceChip::getIdealWidth() const
 {
     auto widest = 0.0f;
     for (const auto& t : texts)
-        widest = juce::jmax (widest, juce::GlyphArrangement::getStringWidth (Faceplate::mono (10.0f), t));
+        widest = juce::jmax (widest, juce::GlyphArrangement::getStringWidth (Faceplate::mono (11.0f), t));
     return juce::roundToInt (widest) + 14; // px-1.5 padding and a 1px border each side
 }
 
@@ -61,7 +61,7 @@ void ChoiceChip::paint (juce::Graphics& g)
         g.drawRoundedRectangle (bounds.reduced (0.5f), 2.0f, 1.0f);
     }
     g.setColour (style.text);
-    g.setFont (Faceplate::mono (10.0f));
+    g.setFont (Faceplate::mono (11.0f));
     g.drawText (texts[index], getLocalBounds(), juce::Justification::centred, false);
 }
 
@@ -91,8 +91,8 @@ void SlideSwitch::paint (juce::Graphics& g)
     g.drawRoundedRectangle (thumb.reduced (0.5f), 2.0f, 1.0f);
 
     g.setColour (Faceplate::charcoal);
-    g.setFont (Faceplate::tracked (Faceplate::sansBold (10.5f), 0.06f));
-    g.drawText (label, juce::Rectangle<int> (0, (int) track.getBottom() + 6, getWidth(), 12), juce::Justification::centredTop, false);
+    g.setFont (Faceplate::tracked (Faceplate::sansBold (12.0f), 0.06f));
+    g.drawText (label, juce::Rectangle<int> (0, (int) track.getBottom() + 6, getWidth(), 14), juce::Justification::centredTop, false);
 }
 
 //==============================================================================

@@ -27,24 +27,42 @@ juce::String svg (const char* viewBox, const char* body)
 
 const char* engineASvg[] = {
     STROKE(1.4) "<polygon points=\"9,2 15,5.5 15,12.5 9,16 3,12.5 3,5.5\"/><polyline points=\"3,5.5 9,9 15,5.5\"/><line x1=\"9\" y1=\"9\" x2=\"9\" y2=\"16\"/></g>",
-    FILL "<path d=\"M9 2l1.1 2.7L13 5.8l-2.9 1.1L9 9.6 7.9 6.9 5 5.8l2.9-1.1z\"/><path d=\"M4.2 10.5l.6 1.5 1.5.6-1.5.6-.6 1.5-.6-1.5-1.5-.6 1.5-.6z\"/><path d=\"M13.5 10l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z\"/></g>",
-    STROKE(1.4) "<circle cx=\"6.5\" cy=\"9\" r=\"3.5\"/><circle cx=\"11.5\" cy=\"9\" r=\"3.5\"/></g>",
-    STROKE(1.3) "<rect x=\"2\" y=\"4\" width=\"14\" height=\"10\" rx=\"1.5\"/><circle cx=\"6\" cy=\"9\" r=\"1.8\"/><circle cx=\"12\" cy=\"9\" r=\"1.8\"/><line x1=\"6\" y1=\"11\" x2=\"12\" y2=\"11\"/></g>",
-    FILL "<rect x=\"2\" y=\"12\" width=\"2\" height=\"4\"/><rect x=\"5\" y=\"10\" width=\"2\" height=\"6\"/><rect x=\"8\" y=\"8\" width=\"2\" height=\"8\"/><rect x=\"11\" y=\"5\" width=\"2\" height=\"11\"/><rect x=\"14\" y=\"3\" width=\"2\" height=\"13\"/></g>",
-    STROKE(1.4) "<path d=\"M2 9c2.5-4 11.5-4 14 0-2.5 4-11.5 4-14 0z\"/><circle cx=\"9\" cy=\"9\" r=\"2\" fill=\"#000000\"/></g>",
-    STROKE(1.4) "<path d=\"M2 6q2-2 4 0t4 0 4 0\"/><path d=\"M2 10q2-2 4 0t4 0 4 0\"/><path d=\"M2 14q2-2 4 0t4 0 4 0\"/></g>",
-    STROKE(1.4) "<path d=\"M3 9c0-3 3-3 3 0s3 3 3 0 3-3 3 0 3 3 3 0\"/></g>",
+    // Shimmer: a scatter of seven stars, as on the hardware
+    FILL "<polygon points=\"2.6,2.7 3.3,4.4 5.2,4.6 3.8,5.8 4.2,7.6 2.6,6.6 1.0,7.6 1.4,5.8 0.0,4.6 1.9,4.4\"/><polygon points=\"7.6,0.5 8.4,2.3 10.4,2.5 8.8,3.8 9.3,5.7 7.6,4.7 5.9,5.7 6.4,3.8 4.8,2.5 6.8,2.3\"/><polygon points=\"12.2,2.8 12.9,4.5 14.7,4.6 13.3,5.8 13.7,7.5 12.2,6.6 10.7,7.5 11.1,5.8 9.7,4.6 11.5,4.5\"/><polygon points=\"16.2,1.2 16.8,2.7 18.5,2.9 17.2,3.9 17.6,5.5 16.2,4.7 14.8,5.5 15.2,3.9 13.9,2.9 15.6,2.7\"/><polygon points=\"3.8,9.9 4.6,11.7 6.6,11.9 5.0,13.2 5.5,15.1 3.8,14.1 2.1,15.1 2.6,13.2 1.0,11.9 3.0,11.7\"/><polygon points=\"9.2,8.4 9.9,10.0 11.6,10.1 10.3,11.2 10.7,12.9 9.2,12.0 7.7,12.9 8.1,11.2 6.8,10.1 8.5,10.0\"/><polygon points=\"14.4,10.0 15.2,11.9 17.3,12.1 15.7,13.4 16.2,15.4 14.4,14.3 12.6,15.4 13.1,13.4 11.5,12.1 13.6,11.9\"/></g>",
+    // Chorus + Reverb: two solid overlapping discs with the overlap cut out, as on the hardware
+    FILL "<path fill-rule=\"evenodd\" d=\"M2 9a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0zM7 9a4.5 4.5 0 1 0 9 0a4.5 4.5 0 1 0 -9 0z\"/></g>",
+    // 4 Track: a cassette 4-track recorder (knobs, faders, tape window, transport buttons), as on the hardware
+    FILL "<path fill-rule=\"evenodd\" d=\"M1 3.5h16v11h-16zM2 5.3h1v1h-1zM2 7h1v1h-1zM2 9.2h1v4h-1zM3.75 5.3h1v1h-1zM3.75 7h1v1h-1zM3.75 9.2h1v4h-1zM5.5 5.3h1v1h-1zM5.5 7h1v1h-1zM5.5 9.2h1v4h-1zM7.25 5.3h1v1h-1zM7.25 7h1v1h-1zM7.25 9.2h1v4h-1zM10 7.2h5.6v3.4h-5.6zM11 8.6h1v1h-1zM13.6 8.6h1v1h-1zM10 12.1h1.1v1.1h-1.1zM11.5 12.1h1.1v1.1h-1.1zM13 12.1h1.1v1.1h-1.1zM14.5 12.1h1.1v1.1h-1.1z\"/></g>",
+    // Reverse: six bars swelling up to a tall last one, as on the hardware
+    FILL "<rect x=\"1\" y=\"11\" width=\"1.75\" height=\"2\"/><rect x=\"3.7\" y=\"10.45\" width=\"1.75\" height=\"2.55\"/><rect x=\"6.4\" y=\"9.9\" width=\"1.75\" height=\"3.1\"/><rect x=\"9.1\" y=\"8.95\" width=\"1.75\" height=\"4.05\"/><rect x=\"11.8\" y=\"7.85\" width=\"1.75\" height=\"5.15\"/><rect x=\"14.5\" y=\"6.1\" width=\"1.75\" height=\"6.9\"/></g>",
+    // Bitcrush + Flanger: a screen showing an eye over a wave, as on the hardware
+    STROKE(1) "<rect x=\"1.5\" y=\"2.5\" width=\"15\" height=\"11.5\"/><path d=\"M3.8 12.2C5 8.6 6.4 8.6 7.4 10.4S9.6 12.6 11 10.6 13.4 8.4 14.6 9.6\"/></g>"
+    FILL "<path fill-rule=\"evenodd\" d=\"M5.2 6.4Q9.2 2.4 13.2 6.4Q9.2 10.4 5.2 6.4zM7.9 6.4a1.3 1.3 0 1 0 2.6 0a1.3 1.3 0 1 0 -2.6 0zM8.7 6.4a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z\"/></g>",
+    // Fuzz + Tremolo: a row of flames with a scalloped base, as on the hardware
+    FILL "<path d=\"M1 12.4L1.2 9.4C0.9 7.2 2.2 5.6 3.4 3.4C3.6 5.4 4.4 6.6 5 7.8C5.2 6.6 5.8 5.6 6.8 4.6C6.8 6.2 7.6 7.2 8.4 8C8.8 6.4 9.6 5 10.4 3.8C10.6 5.6 11.2 6.8 11.8 7.6C12.2 5.6 13 3.6 14.2 2.2C14.2 4.8 16.4 6.6 16.6 9.4L16.6 12.4Q15.6 13.6 14.6 12.6Q13.6 13.6 12.6 12.6Q11.6 13.6 10.6 12.6Q9.6 13.6 8.6 12.6Q7.6 13.6 6.6 12.6Q5.6 13.6 4.6 12.6Q3.6 13.6 2.6 12.6Q1.8 13.4 1 12.4z\"/></g>",
+    // Microlooper: two arrows chasing each other round a loop, as on the hardware
+    STROKE(1.5) "<path d=\"M8 5.6H5.2A3.4 3.4 0 0 0 5.2 12.4H7M10 12.4H12.8A3.4 3.4 0 0 0 12.8 5.6H11\"/></g>"
+    FILL "<polygon points=\"7.8,3.9 10,5.6 7.8,7.3\"/><polygon points=\"10.2,10.7 8,12.4 10.2,14.1\"/></g>",
 };
 
 const char* engineBSvg[] = {
-    STROKE(1.4) "<circle cx=\"5.5\" cy=\"9\" r=\"3.2\"/><circle cx=\"12.5\" cy=\"9\" r=\"3.2\"/><circle cx=\"5.5\" cy=\"9\" r=\"0.8\" fill=\"#000000\"/><circle cx=\"12.5\" cy=\"9\" r=\"0.8\" fill=\"#000000\"/></g>",
-    STROKE(1.4) "<polygon points=\"9,2.5 14.5,5.5 14.5,12.5 9,15.5 3.5,12.5 3.5,5.5\"/><circle cx=\"7\" cy=\"8\" r=\"0.8\" fill=\"#000000\"/><circle cx=\"11\" cy=\"10\" r=\"0.8\" fill=\"#000000\"/></g>",
-    STROKE(1.5) "<polyline points=\"2,12 7,6 10,11 16,5\"/></g>",
-    FILL "<path d=\"M2 13V5l4 4 4-4v8z\"/><rect x=\"12\" y=\"5\" width=\"4\" height=\"8\"/></g>",
-    FILL "<rect x=\"2\" y=\"5\" width=\"2\" height=\"8\"/><rect x=\"5\" y=\"3\" width=\"2\" height=\"5\"/><rect x=\"8\" y=\"9\" width=\"2\" height=\"6\"/><rect x=\"11\" y=\"4\" width=\"2\" height=\"9\"/><rect x=\"14\" y=\"7\" width=\"2\" height=\"6\"/></g>",
-    STROKE(1.3) "<rect x=\"2.5\" y=\"5\" width=\"13\" height=\"8\" rx=\"1\"/><circle cx=\"6\" cy=\"9\" r=\"1\" fill=\"#000000\"/><circle cx=\"9\" cy=\"9\" r=\"1\" fill=\"#000000\"/><circle cx=\"12\" cy=\"9\" r=\"1\" fill=\"#000000\"/></g>",
-    STROKE(1.4) "<path d=\"M2 13c2-7 5-7 7 0 2-5 5-5 7 0\"/></g>",
-    FILL "<polygon points=\"15,4 15,14 3,14\"/></g>",
+    // Delay: two tape reels in a pill, as on the hardware
+    FILL "<path fill-rule=\"evenodd\" d=\"M4.43 5.57H13.57A3.43 3.43 0 0 1 13.57 12.43H4.43A3.43 3.43 0 0 1 4.43 5.57zM4.05 9a0.55 0.55 0 1 0 1.1 0a0.55 0.55 0 1 0 -1.1 0zM3.75 7.1a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0zM5.4 9.95a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0zM2.1 9.95a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0zM12.85 9a0.55 0.55 0 1 0 1.1 0a0.55 0.55 0 1 0 -1.1 0zM12.55 7.1a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0zM14.2 9.95a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0zM10.9 9.95a0.85 0.85 0 1 0 1.7 0a0.85 0.85 0 1 0 -1.7 0zM7.6 6.2H10.4V7H9.5V11H10.4V11.8H7.6V11H8.5V7H7.6z\"/></g>",
+    // Reverb: a cube tipped in perspective, as on the hardware
+    STROKE(1.2) "<polygon points=\"2.9,4.42 9.18,3.3 16.5,5.81 15.8,12.23 9.88,14.68 1.5,11.54\"/><polyline points=\"2.9,4.42 10.22,8.05 16.5,5.81\"/><line x1=\"10.22\" y1=\"8.05\" x2=\"9.88\" y2=\"14.68\"/></g>",
+    // Distortion: a lightning bolt lying on its side, as on the hardware
+    FILL "<polygon points=\"1,9.44 8.76,7.01 8.28,8.71 11.91,6.38 11.19,9.19 16.76,6.87 17,9.78 10.22,11.62 10.46,9.92 7.31,11.13 7.79,9.58\"/></g>",
+    // Ducked Reverb: a block with a ducking curve cut out of it, as on the hardware
+    FILL "<path d=\"M1 5.29H5.57V11.86H8.43C10 11.86 10.4 5.29 11.86 5.29H17V12.71H1z\"/></g>",
+    // Glitch: seven bars broken into pieces, as on the hardware
+    FILL "<rect x=\"1.00\" y=\"4.69\" width=\"1.1\" height=\"3.59\"/><rect x=\"1.00\" y=\"11.32\" width=\"1.1\" height=\"2.10\"/><rect x=\"3.32\" y=\"4.58\" width=\"1.1\" height=\"1.77\"/><rect x=\"3.32\" y=\"9.22\" width=\"1.1\" height=\"4.20\"/><rect x=\"5.97\" y=\"7.18\" width=\"1.1\" height=\"6.24\"/><rect x=\"8.45\" y=\"4.58\" width=\"1.1\" height=\"8.83\"/><rect x=\"10.94\" y=\"4.58\" width=\"1.1\" height=\"5.91\"/><rect x=\"13.53\" y=\"4.58\" width=\"1.1\" height=\"3.97\"/><rect x=\"13.53\" y=\"11.32\" width=\"1.1\" height=\"2.10\"/><rect x=\"15.90\" y=\"4.58\" width=\"1.1\" height=\"1.77\"/><rect x=\"15.90\" y=\"9.22\" width=\"1.1\" height=\"4.20\"/></g>",
+    // Vintage Pitch: a rack unit with knobs, a display and slots, as on the hardware
+    FILL "<path fill-rule=\"evenodd\" d=\"M1 6.6H17V11.45H1zM2.95 8.53a0.55 0.55 0 1 0 1.1 0a0.55 0.55 0 1 0 -1.1 0zM5.16 8.53a0.55 0.55 0 1 0 1.1 0a0.55 0.55 0 1 0 -1.1 0zM12.93 8.53a0.55 0.55 0 1 0 1.1 0a0.55 0.55 0 1 0 -1.1 0zM15.29 8.53a0.55 0.55 0 1 0 1.1 0a0.55 0.55 0 1 0 -1.1 0zM8.39 7.92H11.22V9.24H8.39zM4.53 10.6H7.83V11.15H4.53zM8.77 10.6H11.6V11.15H8.77zM13.25 10.6H16.3V11.15H13.25z\"/></g>",
+    // Pitch Delay: a creature giving off sound waves, as on the hardware
+    FILL "<path fill-rule=\"evenodd\" d=\"M2.5 6.28H8.36A1.5 1.5 0 0 1 9.86 7.78V8.67A1.5 1.5 0 0 1 8.36 10.17H2.5A1.5 1.5 0 0 1 1 8.67V7.78A1.5 1.5 0 0 1 2.5 6.28zM6.85 8.22a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0zM8.4 8.22a0.5 0.5 0 1 0 1 0a0.5 0.5 0 1 0 -1 0z\"/><path d=\"M1.65 10H2.51V12.11H1.65zM3.03 10H3.81V12.11H3.03zM5.1 10H5.97V12.11H5.1zM6.83 10H7.61V12.11H6.83z\"/></g>"
+    STROKE(0.8) "<path d=\"M10.94 7.7Q13.26 9 10.94 10.3M12.88 6.5Q15.9 9 12.88 11.3M15.13 5.7Q17.87 9 15.13 12.3\"/></g>",
+    // Riser: a long, shallow ramp, as on the hardware
+    FILL "<polygon points=\"1,13 17,5 17,13\"/></g>",
 };
 
 const char* waveSvg[] = {
@@ -189,7 +207,7 @@ void LedColumn::paint (juce::Graphics& g)
             g.drawEllipse (led.reduced (0.5f), 1.0f);
 
             g.setColour (juce::Colour (0xff1b1d22));
-            g.setFont (Faceplate::monoBold (11.0f));
+            g.setFont (Faceplate::monoBold (12.0f));
             g.drawText ("-" + juce::String (row + 1), cell.withTrimmedRight (8.0f), juce::Justification::centredRight, false);
         }
     }
@@ -214,7 +232,7 @@ void LedColumn::paint (juce::Graphics& g)
     g.fillRoundedRectangle (meterBox, 4.0f);
     g.setColour (juce::Colour (0xff2d323c));
     g.drawRoundedRectangle (meterBox.reduced (0.5f), 4.0f, 1.0f);
-    g.setFont (Faceplate::tracked (Faceplate::monoBold (10.0f), 0.05f));
+    g.setFont (Faceplate::tracked (Faceplate::monoBold (11.0f), 0.05f));
     for (int i = 0; i < 3; ++i)
     {
         const auto selected = meterMode == i;
@@ -227,8 +245,8 @@ void LedColumn::paint (juce::Graphics& g)
         g.drawText (meterLabels[i], meterButtons[i], juce::Justification::centred, false);
     }
     g.setColour (juce::Colour (0xffb6bdc8));
-    g.setFont (Faceplate::tracked (Faceplate::monoBold (9.5f), 0.05f));
-    g.drawText ("INPUT / FX / G.R.", juce::Rectangle<float> (0.0f, 465.5f, (float) width, 12.0f), juce::Justification::centred, false);
+    g.setFont (Faceplate::tracked (Faceplate::monoBold (10.5f), 0.05f));
+    g.drawText ("INPUT / FX / G.R.", juce::Rectangle<float> (0.0f, 465.5f, (float) width, 13.0f), juce::Justification::centred, false);
 }
 
 void LedColumn::mouseDown (const juce::MouseEvent& e)
